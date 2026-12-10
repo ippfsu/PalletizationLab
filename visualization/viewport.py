@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
 from PySide6.QtCore import Qt
-from visualization.placement_transform import centered_load_offset, place_dxf_profile
+from visualization.placement_transform import place_dxf_profile
 
 
 class Viewport(QFrame):
@@ -40,13 +40,16 @@ class Viewport(QFrame):
         self.plotter.reset_camera()
 
 
+    def clear_layout(self):
+        if self.plotter is not None:
+            self.plotter.clear()
+            self.plotter.render()
+        else:
+            self._label.setText("Схема укладки отсутствует")
+
     def set_pallet_layout(self, variant):
         """Display a rectangular layout centred on the pallet, without changing calculation coordinates."""
-        bounds = (min(p.x_mm for p in variant.placements),
-                  min(p.y_mm for p in variant.placements),
-                  max(p.right for p in variant.placements),
-                  max(p.top for p in variant.placements))
-        dx, dy = centered_load_offset(bounds, variant.pallet_length_mm, variant.pallet_width_mm)
+        dx, dy = variant.display_offset()
         if self.plotter is None:
             self._label.setText(
                 "Расчёт выполнен.\n\n3D-отображение требует установленного PyVista/VTK.\n"
@@ -85,22 +88,18 @@ class Viewport(QFrame):
         self.plotter.reset_camera()
 
 
-    def set_dxf_rectangular_layout(self, variant, geometry):
+    def set_dxf_rectangular_layout(self, variant, geometry, *, manual=False):
         """Place by bounding rectangles but render the imported DXF as an extrusion."""
         from shapely import affinity
         from visualization.polygon_mesh import polygon_prism_mesh_data
 
         minx, miny, _maxx, _maxy = geometry.bounds
         local_geometry = affinity.translate(geometry, xoff=-minx, yoff=-miny)
-        bounds = (min(p.x_mm for p in variant.placements),
-                  min(p.y_mm for p in variant.placements),
-                  max(p.right for p in variant.placements),
-                  max(p.top for p in variant.placements))
-        dx, dy = centered_load_offset(bounds, variant.pallet_length_mm, variant.pallet_width_mm)
+        dx, dy = (0, 0) if manual else variant.display_offset()
 
         if self.plotter is None:
             self._label.setText(
-                "Расчёт выполнен по прямоугольным габаритам DXF.\n\n"
+                ("Ручная схема DXF.\n\n" if manual else "Расчёт выполнен по прямоугольным габаритам DXF.\n\n") +
                 "На 3D-модели пачки отображаются по контуру DXF; для 3D требуется PyVista/VTK.\n"
                 f"Пачек на слое: {variant.bundles_per_layer}; слоёв: {variant.layers}"
             )
@@ -120,7 +119,8 @@ class Viewport(QFrame):
             for placement in layer_items:
                 if displayed >= display_limit:
                     break
-                shape = place_dxf_profile(local_geometry, placement, dx, dy)
+                shape = variant.profile(placement) if manual else place_dxf_profile(
+                    local_geometry, placement, dx, dy)
                 points, faces, lines = polygon_prism_mesh_data(shape, z0, z1)
                 solid = pv.PolyData(points, faces)
                 self.plotter.add_mesh(solid, color="#d5dce3", show_edges=False, smooth_shading=True)
@@ -135,7 +135,7 @@ class Viewport(QFrame):
                 f"Упрощённый просмотр: показано {displayed} из {variant.total_bundles} пачек",
                 position="upper_left", font_size=10, color="white"
             )
-        self.plotter.add_text("Раскладка рассчитана по габаритным прямоугольникам DXF",
+        self.plotter.add_text("Ручная схема DXF" if manual else "Раскладка рассчитана по габаритным прямоугольникам DXF",
                               position="lower_left", font_size=9, color="white")
         self.plotter.add_axes()
         self.plotter.set_background("#202833")

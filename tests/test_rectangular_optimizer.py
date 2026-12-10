@@ -188,3 +188,28 @@ def test_half_turn_preserves_dxf_orientation_information_for_a_single_bundle():
     assert best.minimum_support_percent == 100
     assert not best.layer_placements[0][0].half_turned
     assert best.layer_placements[1][0].half_turned
+
+
+def test_display_centres_all_layers_and_reports_actual_overhang():
+    best = run(max_overhang_mm=50, minimum_support_percent=50)[0]
+    assert best.alternating_used
+    assert best.display_offset() == (0, 0)
+    metrics = best.display_metrics()
+    assert metrics.overhang_left_mm == pytest.approx(50)
+    assert metrics.overhang_right_mm == pytest.approx(50)
+    assert metrics.max_overhang_mm == pytest.approx(50)
+
+
+def test_rectangular_variant_can_restore_legacy_and_half_turned_placements():
+    from optimization.rectangular import RectPackingVariant
+
+    best = run(pallet_length_mm=400, pallet_width_mm=500,
+               bundle_length_mm=300, bundle_width_mm=200)[0]
+    data = best.to_dict()
+    assert RectPackingVariant.from_dict(data).to_dict() == data
+    data.pop("layer_placements")
+    for item in data["placements"]:
+        item.pop("half_turned")
+    restored = RectPackingVariant.from_dict(data)
+    assert not restored.layer_placements
+    assert not any(p.half_turned for p in restored.placements)

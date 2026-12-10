@@ -35,3 +35,16 @@ def test_dxf_is_copied_into_project_folder_and_relinked(tmp_path: Path):
     loaded, _ = load_project(project_dir / "project.json")
     assert Path(loaded.bundle.dxf_source).is_file()
     assert loaded.bundle.dxf_candidate_index == 1
+
+
+def test_saving_different_dxf_with_same_name_preserves_both_files(tmp_path):
+    project_dir = tmp_path / "project"
+    first = tmp_path / "part.dxf"
+    first.write_text("original", encoding="utf-8")
+    project = Project()
+    save_project(project, project_dir, str(first))
+    first.write_text("replacement", encoding="utf-8")
+    output = save_project(project, project_dir, str(first))
+    assert (project_dir / "geometry" / "part.dxf").read_text(encoding="utf-8") == "original"
+    restored, _ = load_project(output)
+    assert Path(restored.bundle.dxf_source).read_text(encoding="utf-8") == "replacement"

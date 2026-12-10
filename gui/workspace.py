@@ -123,6 +123,8 @@ class PalletWorkspace(QWidget):
         self.calculate_button.setEnabled(True)
         self.calculate_button.setToolTip("Запустить прямоугольный оптимизатор")
         left_layout.addWidget(self.calculate_button)
+        self.manual_button = QPushButton("Ручная укладка DXF…")
+        left_layout.addWidget(self.manual_button)
         self.variant_selector = NoWheelComboBox()
         self.variant_selector.setEnabled(False)
         self.variant_selector.addItem("Варианты укладки появятся после расчёта")
