@@ -18,6 +18,7 @@ from gui.dxf_preview_dialog import DxfPreviewDialog
 from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
+from optimization.truck import LoadedPallet, optimize_truck
 
 
 class MainWindow(QMainWindow):
@@ -43,6 +44,7 @@ class MainWindow(QMainWindow):
         self.pallet_page.preview_dxf_button.clicked.connect(self.preview_dxf)
         self.pallet_page.calculate_button.clicked.connect(self.calculate_pallet)
         self.pallet_page.manual_button.clicked.connect(self.edit_manual_layer)
+        self.truck_page.calculate.clicked.connect(self.calculate_truck)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
         self.pallet_variants = []
         self.pallet_variant_mode = "rectangular"
@@ -189,6 +191,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Ошибка проверки DXF", str(exc))
 
     def clear_pallet_results(self):
+        self.truck_page.set_loaded_pallet(None)
         self.pallet_variants = []
         self.populate_variants()
         self.pallet_page.viewport.clear_layout()
@@ -282,6 +285,13 @@ class MainWindow(QMainWindow):
             f"{area / 1_000_000:.3f} м²",
             f"{support:.1f} % (нижний слой на паллете)",
         ])
+        left, right, front, back = edges
+        self.truck_page.set_loaded_pallet(LoadedPallet(
+            layer.pallet_length_mm + left + right,
+            layer.pallet_width_mm + front + back,
+            layer.base_height_mm + layer.layers * layer.bundle_height_mm,
+            layer.total_bundles * layer.boxes_per_bundle,
+        ))
         self.statusBar().showMessage(layer.warnings() or "Ручная схема DXF применена.")
 
     @staticmethod
@@ -371,6 +381,27 @@ class MainWindow(QMainWindow):
         else:
             self.pallet_page.viewport.set_pallet_layout(variant)
         self.project.results["selected_pallet_variant"] = index
+        self.truck_page.set_loaded_pallet(LoadedPallet(
+            variant.pallet_length_mm + metrics.overhang_left_mm + metrics.overhang_right_mm,
+            variant.pallet_width_mm + metrics.overhang_front_mm + metrics.overhang_back_mm,
+            variant.total_height_mm,
+            variant.total_boxes,
+        ))
+
+    def calculate_truck(self):
+        pallet = self.truck_page.loaded_pallet
+        if pallet is None:
+            return
+        self.truck_page.write_project(self.project)
+        truck = self.project.truck
+        try:
+            result = optimize_truck(length_mm=truck.length_mm, width_mm=truck.width_mm,
+                                    height_mm=truck.height_mm, count=truck.pallet_count,
+                                    pallet=pallet)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Загрузка автомобиля", str(exc))
+            return
+        self.truck_page.show_layout(result)
 
     def save_project(self):
         self._collect_from_widgets()
