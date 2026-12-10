@@ -89,10 +89,6 @@ class ManualLayerDialog(QDialog):
             button.clicked.connect(action)
             buttons.addWidget(button)
         self.view = LayerView(self)
-        x0, y0, x1, y1 = layer.envelope.bounds
-        padding = max(x1 - x0, y1 - y0) * 0.06
-        self.view.setSceneRect(QRectF(x0 - padding, -y1 - padding,
-                                     x1 - x0 + 2 * padding, y1 - y0 + 2 * padding))
         layout.addWidget(self.view)
         self.info = QLabel()
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
@@ -107,9 +103,7 @@ class ManualLayerDialog(QDialog):
         self.actions.accepted.connect(self.accept)
         self.actions.rejected.connect(self.reject)
         layout.addWidget(self.actions)
-        self.redraw()
-        if error := layer.layer_error():
-            self.status.setText(error)
+        self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
 
     def redraw(self, moving=None):
         scene = self.view.scene()
@@ -126,8 +120,6 @@ class ManualLayerDialog(QDialog):
             preview = moving is not None and selected
             shown = moving if preview else placement
             color = "#82b9ea" if selected else "#d2e3f2"
-            if preview and self.layer.placement_error(shown, index):
-                color = "#f4a49a"
             pen = QPen(QColor("#36516d"))
             pen.setCosmetic(True)
             item = scene.addPath(outline_path(self.layer.profile(shown)), pen, QBrush(QColor(color)))
@@ -135,7 +127,6 @@ class ManualLayerDialog(QDialog):
             item.setZValue(2 if selected else 1)
         for button in (self.rotate_button, self.duplicate_button, self.remove_button):
             button.setEnabled(self.selected is not None)
-        self.apply_button.setEnabled(not self.layer.layer_error())
         self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}")
 
     def start_placement(self, rotated):
@@ -147,8 +138,8 @@ class ManualLayerDialog(QDialog):
 
     def place(self, x, y):
         placement = self.snap(replace(self.pending, x_mm=x, y_mm=y))
-        if self.apply_placement(placement, None):
-            self.pending = None
+        self.pending = None
+        self.apply_placement(placement, None)
 
     def preview_move(self, delta):
         self.redraw(self.moved_placement(delta))
@@ -193,17 +184,27 @@ class ManualLayerDialog(QDialog):
         self.pending = None
         self.layer.placements.pop(self.selected)
         self.selected = None
-        self.status.setText("Пачка удалена.")
-        self.redraw()
+        self.refresh_after_edit("Пачка удалена.")
 
     def apply_placement(self, placement, index):
-        error = self.layer.placement_error(placement, index)
-        if not error:
-            if index is None:
-                self.selected = len(self.layer.placements)
-                self.layer.placements.append(placement)
-            else:
-                self.layer.placements[index] = placement
-        self.status.setText(error or "Положение принято.")
+        if index is None:
+            self.selected = len(self.layer.placements)
+            self.layer.placements.append(placement)
+        else:
+            self.layer.placements[index] = placement
+        self.refresh_after_edit("Положение сохранено.")
+
+    def refresh_after_edit(self, message):
+        bounds = [self.layer.envelope.bounds]
+        bounds.extend(self.layer.profile(p).bounds for p in self.layer.placements)
+        x0 = min(b[0] for b in bounds)
+        y0 = min(b[1] for b in bounds)
+        x1 = max(b[2] for b in bounds)
+        y1 = max(b[3] for b in bounds)
+        padding = max(x1 - x0, y1 - y0) * 0.06
+        rect = QRectF(x0 - padding, -y1 - padding, x1 - x0 + 2 * padding, y1 - y0 + 2 * padding)
+        if rect != self.view.sceneRect():
+            self.view.setSceneRect(rect)
+            self.view.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
         self.redraw()
-        return not error
+        self.status.setText(self.layer.warnings() or message)

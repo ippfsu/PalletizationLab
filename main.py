@@ -117,7 +117,8 @@ class MainWindow(QMainWindow):
             self._restore_dxf_geometry(show_errors=True)
         self.restore_pallet_results()
         self._update_title()
-        self.statusBar().showMessage(f"Открыт проект: {project.name}")
+        if not project.manual_active:
+            self.statusBar().showMessage(f"Открыт проект: {project.name}")
 
     def import_dxf(self):
         start = str(Path(self.dxf_path).parent) if self.dxf_path else str(Path.home())
@@ -252,8 +253,6 @@ class MainWindow(QMainWindow):
         self._collect_from_widgets()
         try:
             layer = self.manual_layer()
-            if layer.layers < 1:
-                raise ValueError("Пачка не помещается по высоте. Проверьте параметры паллеты.")
         except ValueError as exc:
             QMessageBox.warning(self, "Ручная укладка DXF", str(exc))
             return
@@ -266,8 +265,6 @@ class MainWindow(QMainWindow):
             self.project.manual_active = True
 
     def show_manual_layer(self, layer):
-        if error := layer.layer_error():
-            raise ValueError(error)
         self.clear_pallet_results()
         if not layer.placements:
             self.statusBar().showMessage("Ручная схема пуста.")
@@ -285,7 +282,7 @@ class MainWindow(QMainWindow):
             f"{area / 1_000_000:.3f} м²",
             f"{support:.1f} % (нижний слой на паллете)",
         ])
-        self.statusBar().showMessage("Ручная схема DXF применена.")
+        self.statusBar().showMessage(layer.warnings() or "Ручная схема DXF применена.")
 
     @staticmethod
     def format_overhang(maximum, left, right, front, back):

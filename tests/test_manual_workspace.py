@@ -47,21 +47,29 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     assert len(layer.placements) == 1
     dialog.duplicate()
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(0, 0))
-    assert "пересекается" in dialog.status.text()
-    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(600, 400))
+    assert "пересекаются" in dialog.status.text()
     assert len(layer.placements) == 2
+    dialog.duplicate()
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(600, 400))
+    assert len(layer.placements) == 3
 
     dialog.rotate()
-    assert layer.placements[1].rotated
-    position = layer.profile(layer.placements[1]).representative_point()
+    assert layer.placements[2].rotated
+    position = layer.profile(layer.placements[2]).representative_point()
     start = point(position.x, position.y)
     finish = point(position.x + 30, position.y + 30)
     QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
     QTest.mouseMove(canvas, finish)
     QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=finish)
-    assert layer.placements[1].x_mm > 600
+    assert layer.placements[2].x_mm > 600
     dialog.remove()
-    assert len(layer.placements) == 1
+    assert len(layer.placements) == 2
+    dialog.start_placement(False)
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(1200, 0))
+    assert len(layer.placements) == 3
+    assert "За рабочей областью" in dialog.status.text()
+    assert "пересекаются" in dialog.status.text()
+    assert dialog.apply_button.isEnabled()
 
     def accept_edited_layer(draft, parent):
         draft.placements[:] = dialog.layer.placements
@@ -70,7 +78,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     with patch("main.ManualLayerDialog", side_effect=accept_edited_layer):
         window.edit_manual_layer()
     assert window.project.manual_active
-    assert page.results_table.item(0, 1).text() == "1"
+    assert page.results_table.item(0, 1).text() == "3"
     manual = tmp_path / "manual"
     window._save_to(manual)
 
@@ -84,7 +92,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
 
     open_project(manual / "project.json")
     assert reopened.project.manual_layer == layer.placements
-    assert reopened.pallet_page.results_table.item(0, 1).text() == "1"
+    assert reopened.pallet_page.results_table.item(0, 1).text() == "3"
     open_project(automatic)
     assert reopened.pallet_page.variant_selector.currentIndex() == 1
     assert not reopened.project.manual_active

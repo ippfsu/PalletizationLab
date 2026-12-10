@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from math import floor, isfinite
 
-from shapely import affinity
+from shapely import affinity, union_all
 from shapely.geometry import box
 
 
@@ -27,8 +27,8 @@ class ManualLayer:
         self.base_height_mm = pallet.base_height_mm
         self.bundle_height_mm = bundle.bundle_height_mm
         self.boxes_per_bundle = bundle.boxes_per_bundle
-        self.layers = floor((pallet.max_total_height_mm - self.base_height_mm + 1e-9)
-                            / self.bundle_height_mm) if self.bundle_height_mm > 0 else 0
+        self.fitting_layers = floor((pallet.max_total_height_mm - self.base_height_mm + 1e-9)
+                                    / self.bundle_height_mm) if self.bundle_height_mm > 0 else 0
         self.geometry = geometry
         self.placements = list(placements)
         self.pallet = box(0, 0, pallet.length_mm, pallet.width_mm)
@@ -42,23 +42,23 @@ class ManualLayer:
         min_x, min_y, _, _ = shape.bounds
         return affinity.translate(shape, placement.x_mm - min_x, placement.y_mm - min_y)
 
-    def placement_error(self, placement, skip=None):
-        shape = self.profile(placement)
-        if not self.envelope.buffer(1e-8, join_style="mitre").covers(shape):
-            return "Пачка выходит за разрешённый свес паллеты."
-        for index, other in enumerate(self.placements):
-            if index != skip and shape.intersection(self.profile(other)).area > 1e-8:
-                return "Пачка пересекается с соседней пачкой."
-        return ""
+    def warnings(self):
+        profiles = [self.profile(p) for p in self.placements]
+        envelope = self.envelope.buffer(1e-8, join_style="mitre")
+        messages = []
+        outside = [str(i + 1) for i, shape in enumerate(profiles) if not envelope.covers(shape)]
+        if outside:
+            messages.append(f"За рабочей областью: пачки {', '.join(outside)}.")
+        if any(shape.intersection(other).area > 1e-8
+               for index, shape in enumerate(profiles) for other in profiles[:index]):
+            messages.append("Контуры пачек пересекаются.")
+        if profiles and self.fitting_layers < 1:
+            messages.append("Один слой превышает предел высоты.")
+        return " ".join(messages)
 
-    def layer_error(self):
-        if self.placements and self.layers < 1:
-            return "Пачка не помещается по высоте."
-        for index, placement in enumerate(self.placements):
-            error = self.placement_error(placement, index)
-            if error:
-                return f"Пачка {index + 1}. {error}"
-        return ""
+    @property
+    def layers(self):
+        return max(1, self.fitting_layers) if self.placements else max(0, self.fitting_layers)
 
     @property
     def bundles_per_layer(self):
@@ -71,11 +71,13 @@ class ManualLayer:
     def summary(self):
         profiles = [self.profile(p) for p in self.placements]
         contact = [shape.intersection(self.pallet).area for shape in profiles]
-        outside = sum(shape.area - area for shape, area in zip(profiles, contact))
+        footprint = union_all(profiles)
+        inside = footprint.intersection(self.pallet).area
+        outside = footprint.difference(self.pallet).area
         edges = [0.0] * 4
         for shape in profiles:
             x0, y0, x1, y1 = shape.bounds
             for index, edge in enumerate((-x0, x1 - self.pallet_length_mm, -y0, y1 - self.pallet_width_mm)):
                 edges[index] = max(edges[index], edge)
         support = min((100 * area / shape.area for shape, area in zip(profiles, contact)), default=0)
-        return 100 * sum(contact) / self.pallet.area, edges, max(0, outside), support
+        return 100 * inside / self.pallet.area, edges, max(0, outside), support

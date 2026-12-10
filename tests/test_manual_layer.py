@@ -12,10 +12,12 @@ def layer(geometry, placements=(), overhang=0, height=744):
     return ManualLayer(geometry, pallet, BundleSettings(), placements)
 
 
-def test_touching_is_allowed_and_intersection_is_rejected():
-    manual = layer(box(0, 0, 20, 20), [ManualPlacement(0, 0)])
-    assert not manual.placement_error(ManualPlacement(20, 0))
-    assert "пересекается" in manual.placement_error(ManualPlacement(19, 0))
+def test_touching_is_allowed_and_intersection_is_reported():
+    manual = layer(box(0, 0, 20, 20), [ManualPlacement(0, 0), ManualPlacement(20, 0)])
+    assert not manual.warnings()
+    manual.placements[1] = ManualPlacement(19, 0)
+    assert "пересекаются" in manual.warnings()
+    assert manual.summary()[0] == pytest.approx(7.8)
 
 
 def test_identical_rotated_profiles_can_interlock_in_a_cutout():
@@ -23,7 +25,8 @@ def test_identical_rotated_profiles_can_interlock_in_a_cutout():
     manual = layer(profile, [ManualPlacement(0, 0)])
     rotated = ManualPlacement(10, 10, True)
     assert manual.profile(rotated).bounds == (10, 10, 50, 50)
-    assert not manual.placement_error(rotated)
+    manual.placements.append(rotated)
+    assert not manual.warnings()
 
 
 def test_hole_is_excluded_from_contact_area():
@@ -41,10 +44,14 @@ def test_rotation_and_overhang_limit():
     manual = layer(box(10, 15, 40, 35), overhang=5)
     rotated = ManualPlacement(85, 0, True)
     assert manual.profile(rotated).bounds == (85, 0, 105, 30)
-    assert not manual.placement_error(rotated)
-    assert "свес" in manual.placement_error(ManualPlacement(85.01, 0, True))
+    manual.placements.append(rotated)
+    assert not manual.warnings()
+    manual.placements[0] = ManualPlacement(85.01, 0, True)
+    assert "За рабочей областью" in manual.warnings()
     assert manual.layers == 3
-    assert "высоте" in layer(box(0, 0, 20, 20), [ManualPlacement(0, 0)], height=300).layer_error()
+    low = layer(box(0, 0, 20, 20), [ManualPlacement(0, 0)], height=300)
+    assert "высоты" in low.warnings()
+    assert low.layers == 1
 
 
 def test_manual_scheme_round_trip_with_legacy_defaults(tmp_path):
