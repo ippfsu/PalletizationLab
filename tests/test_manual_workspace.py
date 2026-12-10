@@ -103,3 +103,39 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     dialog.close()
     window.close()
     reopened.close()
+
+
+def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch):
+    from models.manual_layer import ManualPlacement
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    window.pallet_page.max_overhang.setValue(50)
+    window.pallet_page.support.setValue(50)
+    window.calculate_pallet()
+    truck = window.truck_page
+    assert truck.loaded_pallet.length_mm == 1300
+    assert truck.loaded_pallet.width_mm == 900
+    truck.length.setValue(1300)
+    truck.width.setValue(900)
+    truck.pallet_count.setValue(2)
+    truck.calculate.click()
+    assert "Загружено паллет: 1" in truck.summary.text()
+    assert len(truck.plan.scene().items()) == 2
+    truck.height.setValue(100)
+    assert "не рассчитана" in truck.summary.text()
+    truck.calculate.click()
+    assert "выше кузова" in truck.summary.text()
+
+    source = (Path(__file__).parent / "fixtures" / "l_shape.dxf").resolve()
+    candidate = import_dxf(source).candidates[0]
+    window.pallet_page.set_dxf_geometry(str(source), candidate)
+    window.project.manual_layer = [ManualPlacement(-250, -20)]
+    window.show_manual_layer(window.manual_layer())
+    assert truck.loaded_pallet.length_mm == 1450
+    assert truck.loaded_pallet.width_mm == 820
+    window.clear_pallet_results()
+    assert not truck.calculate.isEnabled()
+    window.close()

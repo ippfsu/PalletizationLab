@@ -1,0 +1,56 @@
+from itertools import combinations
+
+import pytest
+
+from optimization.truck import LoadedPallet, optimize_truck
+
+
+def load(length, width, height=1800, count=20, pallet=LoadedPallet(1200, 800, 1700, 100)):
+    return optimize_truck(length_mm=length, width_mm=width, height_mm=height,
+                          count=count, pallet=pallet)
+
+
+def test_exact_fill_and_box_count():
+    result = load(2400, 1600, 1700)
+    assert len(result.placements) == 4
+    assert result.remaining == 16
+    assert result.boxes == 400
+    assert result.fill_percent == 100
+
+
+def test_rotate_pallet_to_fit():
+    result = load(800, 1200)
+    pallet, = result.placements
+    assert pallet.rotated
+    assert (pallet.length_mm, pallet.width_mm) == (800, 1200)
+
+
+def test_height_and_overhang_envelope_can_prevent_fit():
+    high = load(2400, 1600, 1699)
+    assert not high.placements and "выше" in high.notice
+    wide = load(1200, 800, pallet=LoadedPallet(1201, 800, 1700, 100))
+    assert not wide.placements and wide.remaining == 20
+
+
+def test_mixed_orientations_on_custom_floor_do_not_overlap():
+    result = load(10, 5, pallet=LoadedPallet(3, 2, 1, 10))
+    assert len(result.placements) == 8
+    assert {p.rotated for p in result.placements} == {True, False}
+    for p in result.placements:
+        assert 0 <= p.x_mm < p.right <= 10
+        assert 0 <= p.y_mm < p.top <= 5
+    for a, b in combinations(result.placements, 2):
+        assert a.right <= b.x_mm or b.right <= a.x_mm or a.top <= b.y_mm or b.top <= a.y_mm
+
+
+def test_requested_count_limits_loading_even_in_large_truck():
+    result = load(100_000, 100_000, count=2, pallet=LoadedPallet(0.01, 0.01, 1, 5))
+    assert len(result.placements) == 2 and result.remaining == 0
+    assert result.boxes == 10
+
+
+def test_invalid_dimensions_and_counts():
+    with pytest.raises(ValueError):
+        load(0, 100)
+    with pytest.raises(ValueError):
+        load(100, 100, count=0)

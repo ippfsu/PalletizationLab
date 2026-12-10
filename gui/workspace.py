@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 from visualization.viewport import Viewport
+from gui.truck_plan import TruckPlan
 
 
 class NoWheelDoubleSpinBox(QDoubleSpinBox):
@@ -253,18 +254,55 @@ class TruckWorkspace(QWidget):
         self.height = number(2700)
         self.pallet_count = NoWheelSpinBox(); self.pallet_count.setRange(1, 1000); self.pallet_count.setValue(33)
         form.addRow("Длина", self.length); form.addRow("Ширина", self.width)
-        form.addRow("Высота", self.height); form.addRow("Количество паллет", self.pallet_count)
+        form.addRow("Высота", self.height); form.addRow("Паллет к загрузке", self.pallet_count)
         layout.addWidget(group)
         self.calculate = QPushButton("Рассчитать загрузку")
         self.calculate.setObjectName("primaryButton")
         self.calculate.setEnabled(False)
-        layout.addWidget(self.calculate); layout.addStretch(1)
-        scene = QWidget(); scene_layout = QVBoxLayout(scene)
-        self.viewport = Viewport(); scene_layout.addWidget(self.viewport, 4)
-        self.summary = QLabel("Помещается паллет: —\nОсталось паллет: —\nИспользованная площадь: —\nСвободное пространство: —")
+        self.source = QLabel()
+        self.source.setWordWrap(True)
+        layout.addWidget(self.source)
+        layout.addWidget(self.calculate)
+        layout.addStretch(1)
+        scene = QWidget()
+        scene_layout = QVBoxLayout(scene)
+        scene_layout.addWidget(QLabel("Кузов · вид сверху"))
+        self.plan = TruckPlan()
+        scene_layout.addWidget(self.plan, 4)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
         self.summary.setStyleSheet("background:white; padding:14px; border:1px solid #dce2e8;")
         scene_layout.addWidget(self.summary, 1)
         splitter.addWidget(panel_scroll); splitter.addWidget(scene); splitter.setSizes([360, 900])
+
+        self.loaded_pallet = None
+        for field in (self.length, self.width, self.height, self.pallet_count):
+            field.valueChanged.connect(self.clear_result)
+        self.set_loaded_pallet(None)
+
+    def set_loaded_pallet(self, pallet):
+        self.loaded_pallet = pallet
+        self.calculate.setEnabled(pallet is not None)
+        if pallet is None:
+            self.source.setText("Рассчитайте или примените схему на вкладке «Паллетизация».")
+        else:
+            self.source.setText(f"Выбранная паллета с грузом: {pallet.length_mm:.2f} × "
+                                f"{pallet.width_mm:.2f} × {pallet.height_mm:.2f} мм\n"
+                                f"Коробок на паллете: {pallet.boxes}")
+        self.clear_result()
+
+    def clear_result(self):
+        self.plan.draw(self.length.value(), self.width.value())
+        self.summary.setText("Загрузка не рассчитана.")
+
+    def show_layout(self, result):
+        self.plan.draw(self.length.value(), self.width.value(), result.placements)
+        text = (f"Загружено паллет: {len(result.placements)} · Осталось: {result.remaining}\n"
+                f"Загружено коробок: {result.boxes}\n"
+                f"Занято на полу: {result.area_mm2 / 1_000_000:.2f} м² ({result.fill_percent:.1f} %)")
+        if result.notice:
+            text += "\n" + result.notice
+        self.summary.setText(text)
 
     def load_project(self, project):
         self.length.setValue(project.truck.length_mm)
