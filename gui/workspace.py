@@ -1,0 +1,278 @@
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QWidget, QHBoxLayout, QVBoxLayout, QFormLayout, QGroupBox, QLabel,
+    QDoubleSpinBox, QSpinBox, QComboBox, QCheckBox, QPushButton,
+    QSplitter, QTableWidget, QTableWidgetItem, QHeaderView, QScrollArea
+)
+from PySide6.QtCore import Qt
+from visualization.viewport import Viewport
+
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    """Let the parent scroll area handle the wheel instead of changing values."""
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class NoWheelSpinBox(QSpinBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class NoWheelComboBox(QComboBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+def number(value: float, maximum: float = 100000.0) -> QDoubleSpinBox:
+    widget = NoWheelDoubleSpinBox()
+    widget.setRange(0.01, maximum)
+    widget.setDecimals(2)
+    widget.setValue(value)
+    widget.setSuffix(" мм")
+    return widget
+
+
+class PalletWorkspace(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        root = QHBoxLayout(self)
+        splitter = QSplitter(Qt.Horizontal)
+        root.addWidget(splitter)
+
+        left_content = QWidget()
+        left_layout = QVBoxLayout(left_content)
+        left_layout.setContentsMargins(0, 0, 8, 0)
+        left_layout.setSpacing(9)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        left_scroll.setWidget(left_content)
+
+        pallet_box = QGroupBox("Параметры паллеты")
+        form = QFormLayout(pallet_box)
+        self.pallet_preset = NoWheelComboBox()
+        self.pallet_preset.addItems(["1200 × 800 мм", "1200 × 1000 мм", "Нестандартный размер"])
+        self.pallet_length = number(1200)
+        self.pallet_width = number(800)
+        self.base_height = number(144)
+        self.max_height = number(1800)
+        self.max_overhang = NoWheelDoubleSpinBox()
+        self.max_overhang.setRange(0, 100000)
+        self.max_overhang.setDecimals(2)
+        self.max_overhang.setValue(0)
+        self.max_overhang.setSuffix(" мм")
+        form.addRow("Типоразмер", self.pallet_preset)
+        form.addRow("Длина", self.pallet_length)
+        form.addRow("Ширина", self.pallet_width)
+        form.addRow("Высота основания", self.base_height)
+        form.addRow("Макс. общая высота", self.max_height)
+        form.addRow("Разрешить свес до", self.max_overhang)
+        left_layout.addWidget(pallet_box)
+
+        bundle_box = QGroupBox("Параметры пачки")
+        bundle_form = QFormLayout(bundle_box)
+        self.bundle_mode = NoWheelComboBox()
+        self.bundle_mode.addItem("Прямоугольная по размерам", "rectangular")
+        self.bundle_mode.addItem("DXF-контур, расчёт по габаритам", "dxf_bounds")
+        self.box_length = number(400)
+        self.box_width = number(300)
+        self.single_height = number(10)
+        self.boxes_count = NoWheelSpinBox()
+        self.boxes_count.setRange(1, 100000)
+        self.boxes_count.setValue(20)
+        self.dxf_label = QLabel("Файл DXF не выбран")
+        self.dxf_label.setWordWrap(True)
+        self.import_dxf_button = QPushButton("Импортировать DXF…")
+        self.preview_dxf_button = QPushButton("Проверить геометрию…")
+        self.preview_dxf_button.setEnabled(True)
+        bundle_form.addRow("Геометрия", self.bundle_mode)
+        bundle_form.addRow("Длина коробки", self.box_length)
+        bundle_form.addRow("Ширина коробки", self.box_width)
+        bundle_form.addRow("Высота одной коробки", self.single_height)
+        bundle_form.addRow("Коробок в пачке", self.boxes_count)
+        bundle_form.addRow("DXF", self.dxf_label)
+        bundle_form.addRow("", self.import_dxf_button)
+        bundle_form.addRow("", self.preview_dxf_button)
+        left_layout.addWidget(bundle_box)
+
+        opt_box = QGroupBox("Настройки оптимизации")
+        opt_form = QFormLayout(opt_box)
+        self.alternate = QCheckBox("Чередовать слои")
+        self.alternate.setChecked(True)
+        self.support = NoWheelDoubleSpinBox()
+        self.support.setRange(0, 100)
+        self.support.setSuffix(" %")
+        self.support.setValue(95)
+        self.time_limit = NoWheelSpinBox()
+        self.time_limit.setRange(1, 3600)
+        self.time_limit.setValue(60)
+        self.objective = NoWheelComboBox()
+        self.objective.addItem("Максимум коробок", "max_boxes")
+        self.objective.addItem("Максимальная плотность", "max_density")
+        opt_form.addRow(self.alternate)
+        opt_form.addRow("Минимальная опора", self.support)
+        opt_form.addRow("Цель оптимизации", self.objective)
+        opt_form.addRow("Лимит времени", self.time_limit)
+        left_layout.addWidget(opt_box)
+        self.calculate_button = QPushButton("Рассчитать укладку")
+        self.calculate_button.setObjectName("primaryButton")
+        self.calculate_button.setEnabled(True)
+        self.calculate_button.setToolTip("Запустить прямоугольный оптимизатор")
+        left_layout.addWidget(self.calculate_button)
+        self.variant_selector = NoWheelComboBox()
+        self.variant_selector.setEnabled(False)
+        self.variant_selector.addItem("Варианты укладки появятся после расчёта")
+        left_layout.addWidget(self.variant_selector)
+        left_layout.addStretch(1)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(8, 0, 0, 0)
+        self.viewport = Viewport()
+        right_layout.addWidget(self.viewport, 4)
+        results = QGroupBox("Результаты расчёта")
+        results_layout = QVBoxLayout(results)
+        self.results_table = QTableWidget(9, 2)
+        self.results_table.setHorizontalHeaderLabels(["Показатель", "Значение"])
+        self.results_table.verticalHeader().setVisible(False)
+        self.results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.results_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        for row, label in enumerate(["Пачек на слое", "Количество слоёв", "Всего пачек", "Всего коробок", "Общая высота", "Заполнение площади", "Максимальный свес", "Площадь свеса", "Минимальная опора слоя"]):
+            self.results_table.setItem(row, 0, QTableWidgetItem(label))
+            self.results_table.setItem(row, 1, QTableWidgetItem("—"))
+        results_layout.addWidget(self.results_table)
+        right_layout.addWidget(results, 1)
+
+        splitter.addWidget(left_scroll)
+        splitter.addWidget(right)
+        splitter.setSizes([360, 900])
+
+        self.dxf_geometry = None
+        self.dxf_source_path = None
+        self.dxf_candidate_index = 0
+        self.pallet_preset.currentIndexChanged.connect(self._apply_preset)
+        self.bundle_mode.currentIndexChanged.connect(self._update_mode)
+        self._update_mode()
+
+    def set_dxf_geometry(self, source_path, candidate, candidate_index=0):
+        self.dxf_source_path = str(source_path)
+        self.dxf_geometry = candidate.geometry
+        self.dxf_candidate_index = int(candidate_index)
+        self.dxf_label.setText(f"{candidate.length_mm:.1f} × {candidate.width_mm:.1f} мм; отверстий: {candidate.holes_count}\n{source_path}")
+        self.preview_dxf_button.setEnabled(True)
+
+    def clear_dxf_geometry(self):
+        self.dxf_source_path = None
+        self.dxf_geometry = None
+        self.dxf_candidate_index = 0
+        self.dxf_label.setText("Файл DXF не выбран")
+        self.preview_dxf_button.setEnabled(True)
+
+    def _apply_preset(self, index: int):
+        if index == 0:
+            self.pallet_length.setValue(1200); self.pallet_width.setValue(800)
+        elif index == 1:
+            self.pallet_length.setValue(1200); self.pallet_width.setValue(1000)
+
+    def _update_mode(self):
+        rectangular = self.bundle_mode.currentData() == "rectangular"
+        self.box_length.setEnabled(rectangular)
+        self.box_width.setEnabled(rectangular)
+        self.dxf_label.setEnabled(not rectangular)
+        # Импорт DXF доступен независимо от выбранного режима геометрии.
+        # Проверка доступна всегда: если файл ещё не выбран, обработчик объяснит следующий шаг.
+        self.import_dxf_button.setEnabled(True)
+        self.preview_dxf_button.setEnabled(True)
+        if hasattr(self, "calculate_button"):
+            self.calculate_button.setEnabled(True)
+            self.calculate_button.setToolTip("Прямоугольная укладка" if rectangular else "Рассчитать укладку импортированного DXF-контура")
+
+    def load_project(self, project):
+        self.pallet_length.setValue(project.pallet.length_mm)
+        self.pallet_width.setValue(project.pallet.width_mm)
+        self.base_height.setValue(project.pallet.base_height_mm)
+        self.max_height.setValue(project.pallet.max_total_height_mm)
+        self.max_overhang.setValue(getattr(project.pallet, "max_overhang_mm", 0.0))
+        self.bundle_mode.setCurrentIndex(0 if project.bundle.mode == "rectangular" else 1)
+        self.box_length.setValue(project.bundle.box_length_mm)
+        self.box_width.setValue(project.bundle.box_width_mm)
+        self.single_height.setValue(project.bundle.single_box_height_mm)
+        self.boxes_count.setValue(project.bundle.boxes_per_bundle)
+        self.alternate.setChecked(project.optimization.alternate_layers)
+        self.support.setValue(project.optimization.minimum_support_percent)
+        self.time_limit.setValue(project.optimization.time_limit_seconds)
+        self.objective.setCurrentIndex(0 if project.optimization.objective == "max_boxes" else 1)
+        self.dxf_candidate_index = project.bundle.dxf_candidate_index
+        if project.bundle.dxf_source:
+            self.dxf_label.setText(project.bundle.dxf_source)
+        else:
+            self.clear_dxf_geometry()
+
+    def write_project(self, project):
+        project.pallet.length_mm = self.pallet_length.value()
+        project.pallet.width_mm = self.pallet_width.value()
+        project.pallet.base_height_mm = self.base_height.value()
+        project.pallet.max_total_height_mm = self.max_height.value()
+        project.pallet.max_overhang_mm = self.max_overhang.value()
+        project.bundle.mode = self.bundle_mode.currentData()
+        project.bundle.box_length_mm = self.box_length.value()
+        project.bundle.box_width_mm = self.box_width.value()
+        project.bundle.single_box_height_mm = self.single_height.value()
+        project.bundle.boxes_per_bundle = self.boxes_count.value()
+        project.bundle.dxf_candidate_index = self.dxf_candidate_index
+        project.optimization.alternate_layers = self.alternate.isChecked()
+        project.optimization.minimum_support_percent = self.support.value()
+        project.optimization.time_limit_seconds = self.time_limit.value()
+        project.optimization.objective = self.objective.currentData()
+        return project
+
+
+class TruckWorkspace(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        root = QHBoxLayout(self)
+        splitter = QSplitter(Qt.Horizontal)
+        root.addWidget(splitter)
+        panel_content = QWidget(); layout = QVBoxLayout(panel_content)
+        panel_scroll = QScrollArea()
+        panel_scroll.setWidgetResizable(True)
+        panel_scroll.setFrameShape(QScrollArea.NoFrame)
+        panel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        panel_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        panel_scroll.setWidget(panel_content)
+        group = QGroupBox("Параметры кузова")
+        form = QFormLayout(group)
+        self.length = number(13600)
+        self.width = number(2450)
+        self.height = number(2700)
+        self.pallet_count = NoWheelSpinBox(); self.pallet_count.setRange(1, 1000); self.pallet_count.setValue(33)
+        form.addRow("Длина", self.length); form.addRow("Ширина", self.width)
+        form.addRow("Высота", self.height); form.addRow("Количество паллет", self.pallet_count)
+        layout.addWidget(group)
+        self.calculate = QPushButton("Рассчитать загрузку")
+        self.calculate.setObjectName("primaryButton")
+        self.calculate.setEnabled(False)
+        layout.addWidget(self.calculate); layout.addStretch(1)
+        scene = QWidget(); scene_layout = QVBoxLayout(scene)
+        self.viewport = Viewport(); scene_layout.addWidget(self.viewport, 4)
+        self.summary = QLabel("Помещается паллет: —\nОсталось паллет: —\nИспользованная площадь: —\nСвободное пространство: —")
+        self.summary.setStyleSheet("background:white; padding:14px; border:1px solid #dce2e8;")
+        scene_layout.addWidget(self.summary, 1)
+        splitter.addWidget(panel_scroll); splitter.addWidget(scene); splitter.setSizes([360, 900])
+
+    def load_project(self, project):
+        self.length.setValue(project.truck.length_mm)
+        self.width.setValue(project.truck.width_mm)
+        self.height.setValue(project.truck.height_mm)
+        self.pallet_count.setValue(project.truck.pallet_count)
+
+    def write_project(self, project):
+        project.truck.length_mm = self.length.value()
+        project.truck.width_mm = self.width.value()
+        project.truck.height_mm = self.height.value()
+        project.truck.pallet_count = self.pallet_count.value()
+        return project
