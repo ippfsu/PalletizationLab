@@ -1,6 +1,7 @@
 """Portable project storage. Projects are kept beside the application."""
 from __future__ import annotations
 
+import filecmp
 import json
 import shutil
 import sys
@@ -53,9 +54,13 @@ def save_project(project: Project, target_dir: str | Path, dxf_path: str | None 
         geometry_dir = folder / "geometry"
         geometry_dir.mkdir(exist_ok=True)
         destination = geometry_dir / source.name
-        if source.resolve() != destination.resolve():
+        suffix = 1
+        while destination.exists() and not filecmp.cmp(source, destination, shallow=False):
+            destination = geometry_dir / f"{source.stem}_{suffix}{source.suffix}"
+            suffix += 1
+        if not destination.exists():
             shutil.copy2(source, destination)
-        data["bundle"]["dxf_source"] = str(Path("geometry") / source.name)
+        data["bundle"]["dxf_source"] = (Path("geometry") / destination.name).as_posix()
 
     output = folder / "project.json"
     temp = folder / "project.json.tmp"

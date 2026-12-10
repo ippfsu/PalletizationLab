@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 import uuid
 
+from models.manual_layer import ManualPlacement
+
 
 @dataclass
 class PalletSettings:
@@ -58,6 +60,8 @@ class Project:
     truck: TruckSettings = field(default_factory=TruckSettings)
     optimization: OptimizationSettings = field(default_factory=OptimizationSettings)
     results: dict[str, Any] = field(default_factory=dict)
+    manual_layer: list[ManualPlacement] = field(default_factory=list)
+    manual_active: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,4 +81,6 @@ class Project:
             truck=TruckSettings(**data.get("truck", {})),
             optimization=OptimizationSettings(**data.get("optimization", {})),
             results=data.get("results", {}),
+            manual_layer=[ManualPlacement(**item) for item in data.get("manual_layer", [])],
+            manual_active=data.get("manual_active", False),
         )

@@ -15,7 +15,9 @@ from models.project import Project
 from storage.project_manager import ensure_projects_root, load_project, save_project
 from geometry.dxf_importer import DxfImportError, import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
-from optimization.rectangular import optimize_rectangular
+from gui.manual_layer_dialog import ManualLayerDialog
+from models.manual_layer import ManualLayer
+from optimization.rectangular import RectPackingVariant, optimize_rectangular
 
 
 class MainWindow(QMainWindow):
@@ -40,6 +42,7 @@ class MainWindow(QMainWindow):
         self.pallet_page.import_dxf_button.clicked.connect(self.import_dxf)
         self.pallet_page.preview_dxf_button.clicked.connect(self.preview_dxf)
         self.pallet_page.calculate_button.clicked.connect(self.calculate_pallet)
+        self.pallet_page.manual_button.clicked.connect(self.edit_manual_layer)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
         self.pallet_variants = []
         self.pallet_variant_mode = "rectangular"
@@ -89,6 +92,7 @@ class MainWindow(QMainWindow):
         self.dxf_path = None
         self._load_into_widgets()
         self.pallet_page.clear_dxf_geometry()
+        self.clear_pallet_results()
         self._update_title()
         self.statusBar().showMessage("Создан новый проект.")
 
@@ -109,8 +113,9 @@ class MainWindow(QMainWindow):
         self.dxf_path = project.bundle.dxf_source if project.bundle.dxf_source else None
         self._load_into_widgets()
         self.pallet_page.clear_dxf_geometry()
-        if self.dxf_path and Path(self.dxf_path).is_file():
+        if self.dxf_path:
             self._restore_dxf_geometry(show_errors=True)
+        self.restore_pallet_results()
         self._update_title()
         self.statusBar().showMessage(f"Открыт проект: {project.name}")
 
@@ -139,6 +144,7 @@ class MainWindow(QMainWindow):
         self.project.bundle.dxf_candidate_index = index
         self.pallet_page.set_dxf_geometry(self.dxf_path, candidate, index)
         self.pallet_page.bundle_mode.setCurrentIndex(1)
+        self.invalidate_geometry_results()
         self.statusBar().showMessage(
             f"DXF загружен: {candidate.length_mm:.1f} × {candidate.width_mm:.1f} мм; площадь {candidate.area_mm2:.1f} мм²"
         )
@@ -173,10 +179,123 @@ class MainWindow(QMainWindow):
             dialog = DxfPreviewDialog(result, selected_index=index, parent=self)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 candidate = dialog.selected_candidate()
+                current = self.pallet_page.dxf_geometry
                 self.pallet_page.set_dxf_geometry(self.dxf_path, candidate, dialog.selected_index)
+                if current is None or not candidate.geometry.equals_exact(current, 0):
+                    self.invalidate_geometry_results()
                 self.project.bundle.dxf_candidate_index = dialog.selected_index
         except Exception as exc:
             QMessageBox.warning(self, "Ошибка проверки DXF", str(exc))
+
+    def clear_pallet_results(self):
+        self.pallet_variants = []
+        self.populate_variants()
+        self.pallet_page.viewport.clear_layout()
+        self.show_pallet_values(["—"] * self.pallet_page.results_table.rowCount())
+
+    def invalidate_geometry_results(self):
+        self.project.results.pop("rectangular_variants", None)
+        self.project.results.pop("selected_pallet_variant", None)
+        self.project.manual_active = False
+        self.clear_pallet_results()
+
+    def populate_variants(self, selected=0):
+        selector = self.pallet_page.variant_selector
+        previous = selector.blockSignals(True)
+        selector.clear()
+        if self.pallet_variants:
+            for variant in self.pallet_variants:
+                suffix = " / A-B" if variant.alternating_used else ""
+                selector.addItem(
+                    f"{variant.name}: {variant.total_bundles} пачек / "
+                    f"{variant.bundles_per_layer} на слое{suffix}"
+                )
+            selector.setCurrentIndex(selected)
+        else:
+            selector.addItem("Варианты укладки появятся после расчёта")
+        selector.setEnabled(bool(self.pallet_variants))
+        selector.blockSignals(previous)
+
+    def restore_pallet_results(self):
+        self.clear_pallet_results()
+        if self.project.manual_active:
+            try:
+                self.show_manual_layer(self.manual_layer())
+            except ValueError as exc:
+                QMessageBox.warning(self, "Не удалось восстановить ручную схему", str(exc))
+            return
+        stored = self.project.results.get("rectangular_variants", [])
+        if not stored:
+            return
+        try:
+            self.pallet_variant_mode = self.project.results.get("pallet_variant_mode", self.project.bundle.mode)
+            if self.pallet_variant_mode in ("dxf_bounds", "irregular"):
+                if self.pallet_page.dxf_geometry is None:
+                    return
+                self.pallet_variant_mode = "dxf_bounds"
+            variants = [RectPackingVariant.from_dict(item) for item in stored]
+            selected = max(0, min(len(variants) - 1, int(self.project.results.get("selected_pallet_variant", 0))))
+        except (ValueError, KeyError, TypeError) as exc:
+            QMessageBox.warning(self, "Не удалось восстановить укладку", str(exc))
+            return
+        self.pallet_variants = variants
+        self.populate_variants(selected)
+        self.select_pallet_variant(selected)
+
+    def manual_layer(self):
+        geometry = self.pallet_page.dxf_geometry
+        if geometry is None:
+            raise ValueError("Сначала импортируйте DXF и выберите внешний контур.")
+        return ManualLayer(geometry, self.project.pallet, self.project.bundle, self.project.manual_layer)
+
+    def edit_manual_layer(self):
+        self._collect_from_widgets()
+        try:
+            layer = self.manual_layer()
+            if layer.layers < 1:
+                raise ValueError("Пачка не помещается по высоте. Проверьте параметры паллеты.")
+        except ValueError as exc:
+            QMessageBox.warning(self, "Ручная укладка DXF", str(exc))
+            return
+        dialog = ManualLayerDialog(layer, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.show_manual_layer(layer)
+            self.project.bundle.mode = "dxf_bounds"
+            self.pallet_page.bundle_mode.setCurrentIndex(1)
+            self.project.manual_layer = layer.placements
+            self.project.manual_active = True
+
+    def show_manual_layer(self, layer):
+        if error := layer.layer_error():
+            raise ValueError(error)
+        self.clear_pallet_results()
+        if not layer.placements:
+            self.statusBar().showMessage("Ручная схема пуста.")
+            return
+        fill, edges, area, support = layer.summary()
+        self.pallet_page.viewport.set_dxf_rectangular_layout(layer, layer.geometry, manual=True)
+        self.show_pallet_values([
+            str(layer.bundles_per_layer),
+            str(layer.layers),
+            str(layer.total_bundles),
+            str(layer.total_bundles * layer.boxes_per_bundle),
+            f"{layer.base_height_mm + layer.layers * layer.bundle_height_mm:.1f} мм",
+            f"{fill:.1f} %",
+            self.format_overhang(max(edges), *edges),
+            f"{area / 1_000_000:.3f} м²",
+            f"{support:.1f} % (нижний слой на паллете)",
+        ])
+        self.statusBar().showMessage("Ручная схема DXF применена.")
+
+    @staticmethod
+    def format_overhang(maximum, left, right, front, back):
+        return (f"{maximum:.1f} мм (лев./прав.: {left:.1f}/{right:.1f}; "
+                f"перед./зад.: {front:.1f}/{back:.1f})")
+
+    def show_pallet_values(self, values):
+        table = self.pallet_page.results_table
+        for row, value in enumerate(values):
+            table.item(row, 1).setText(value)
 
     def calculate_pallet(self):
         self._collect_from_widgets()
@@ -195,7 +314,7 @@ class MainWindow(QMainWindow):
 
             # Automatic placement always uses axis-aligned bounding rectangles.
             # DXF is retained only as the visual extrusion profile in the 3D view.
-            self.pallet_variants = optimize_rectangular(
+            variants = optimize_rectangular(
                 pallet_length_mm=self.project.pallet.length_mm,
                 pallet_width_mm=self.project.pallet.width_mm,
                 base_height_mm=self.project.pallet.base_height_mm,
@@ -209,30 +328,20 @@ class MainWindow(QMainWindow):
                 alternate_layers=self.project.optimization.alternate_layers,
                 minimum_support_percent=self.project.optimization.minimum_support_percent,
             )
-            self.pallet_variant_mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
         except ValueError as exc:
             QMessageBox.warning(self, "Невозможно рассчитать укладку", str(exc))
             return
-        if not self.pallet_variants:
+        if not variants:
             QMessageBox.information(self, "Результат", "Не удалось найти допустимую схему размещения.")
             return
-        selector = self.pallet_page.variant_selector
-        selector.blockSignals(True)
-        selector.clear()
-        for variant in self.pallet_variants:
-            selector.addItem(
-                f"{variant.name}: {variant.total_bundles} пачек / {variant.bundles_per_layer} на слое"
-                + (" / A-B" if variant.alternating_used else ""),
-                selector.count(),
-            )
-        selector.setCurrentIndex(0)
-        selector.setEnabled(True)
-        selector.blockSignals(False)
-        result_key = "rectangular_variants"
-        self.project.results[result_key] = [v.to_dict() for v in self.pallet_variants]
-        self.project.results["selected_pallet_variant"] = 0
+        self.pallet_variants = variants
+        self.pallet_variant_mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
+        self.project.manual_active = False
+        self.populate_variants()
+        self.project.results["rectangular_variants"] = [v.to_dict() for v in variants]
+        self.project.results["pallet_variant_mode"] = self.pallet_variant_mode
         self.select_pallet_variant(0)
-        best = self.pallet_variants[0]
+        best = self.pallet_variants[0].display_metrics()
         if best.max_overhang_mm > 1e-7:
             self.statusBar().showMessage(
                 f"Расчёт завершён. Использован свес {best.max_overhang_mm:.1f} мм "
@@ -245,23 +354,21 @@ class MainWindow(QMainWindow):
         if not self.pallet_variants or index < 0 or index >= len(self.pallet_variants):
             return
         variant = self.pallet_variants[index]
+        metrics = variant.display_metrics()
         values = [
             str(variant.bundles_per_layer),
             str(variant.layers),
             str(variant.total_bundles),
             str(variant.total_boxes),
             f"{variant.total_height_mm:.1f} мм",
-            f"{variant.fill_percent:.1f} %",
-            (f"{variant.max_overhang_mm:.1f} мм "
-             f"(лев./прав.: {variant.overhang_left_mm:.1f}/{variant.overhang_right_mm:.1f}; "
-             f"перед./зад.: {variant.overhang_front_mm:.1f}/{variant.overhang_back_mm:.1f})"),
-            f"{variant.overhang_area_mm2 / 1_000_000:.3f} м²",
+            f"{metrics.fill_percent:.1f} %",
+            self.format_overhang(metrics.max_overhang_mm, metrics.overhang_left_mm,
+                                 metrics.overhang_right_mm, metrics.overhang_front_mm,
+                                 metrics.overhang_back_mm),
+            f"{metrics.overhang_area_mm2 / 1_000_000:.3f} м²",
             f"{variant.minimum_support_percent:.1f} %" + (" (A/B)" if variant.alternating_used else " (одинаковые слои)"),
         ]
-        table = self.pallet_page.results_table
-        for row, value in enumerate(values):
-            from PySide6.QtWidgets import QTableWidgetItem
-            table.setItem(row, 1, QTableWidgetItem(value))
+        self.show_pallet_values(values)
         if self.pallet_variant_mode == "dxf_bounds" and self.pallet_page.dxf_geometry is not None:
             self.pallet_page.viewport.set_dxf_rectangular_layout(variant, self.pallet_page.dxf_geometry)
         else:
@@ -289,14 +396,13 @@ class MainWindow(QMainWindow):
     def _save_to(self, folder: Path):
         try:
             output = save_project(self.project, folder, self.dxf_path)
+            saved_project, _ = load_project(output)
         except Exception as exc:
             QMessageBox.critical(self, "Ошибка сохранения", str(exc)); return
         self.project_dir = Path(folder)
         if self.dxf_path:
-            copied = self.project_dir / "geometry" / Path(self.dxf_path).name
-            if copied.is_file():
-                self.dxf_path = str(copied.resolve())
-                self.project.bundle.dxf_source = str(Path("geometry") / copied.name)
+            self.dxf_path = saved_project.bundle.dxf_source
+            self.project.bundle.dxf_source = self.dxf_path
         self._update_title()
         self.statusBar().showMessage(f"Проект сохранён: {output}")
 

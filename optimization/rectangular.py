@@ -4,7 +4,7 @@ Every placement is checked against the exact user-configured overhang envelope.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict, field, fields, replace
 from math import floor
 from typing import Literal
 
@@ -75,6 +75,51 @@ class RectPackingVariant:
         result["total_bundles"] = self.total_bundles
         result["total_boxes"] = self.total_boxes
         return result
+
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "RectPackingVariant":
+        values = {f.name: data[f.name] for f in fields(cls) if f.name in data}
+        values["placements"] = [RectPlacement(**item) for item in data["placements"]]
+        values["layer_placements"] = [
+            [RectPlacement(**item) for item in layer]
+            for layer in data.get("layer_placements", [])
+        ]
+        variant = cls(**values)
+        if not variant.placements or variant.layers < 1:
+            raise ValueError("Пустая схема укладки.")
+        if variant.layer_placements and (
+            len(variant.layer_placements) != variant.layers
+            or any(not layer for layer in variant.layer_placements)
+        ):
+            raise ValueError("Некорректное расписание слоёв.")
+        return variant
+
+    def display_offset(self) -> tuple[float, float]:
+        layers = self.layer_placements or [self.placements]
+        min_x = min(p.x_mm for layer in layers for p in layer)
+        min_y = min(p.y_mm for layer in layers for p in layer)
+        max_x = max(p.right for layer in layers for p in layer)
+        max_y = max(p.top for layer in layers for p in layer)
+        return ((self.pallet_length_mm - min_x - max_x) / 2,
+                (self.pallet_width_mm - min_y - max_y) / 2)
+
+    def display_metrics(self) -> "RectPackingVariant":
+        dx, dy = self.display_offset()
+        layers = self.layer_placements or [self.placements]
+        distinct = {id(layer): layer for layer in layers}
+        totals = []
+        for layer in distinct.values():
+            shifted = [replace(p, x_mm=p.x_mm + dx, y_mm=p.y_mm + dy) for p in layer]
+            totals.append(_metrics(
+                shifted, self.pallet_length_mm, self.pallet_width_mm, self.bundle_length_mm,
+                self.bundle_width_mm, self.bundle_height_mm, self.boxes_per_bundle, self.layers,
+                self.base_height_mm, self.objective, self.name,
+            ))
+        names = ("overhang_left_mm", "overhang_right_mm", "overhang_front_mm",
+                 "overhang_back_mm", "max_overhang_mm", "overhang_area_mm2")
+        return replace(self, fill_percent=min(v.fill_percent for v in totals),
+                       **{name: max(getattr(v, name) for v in totals) for name in names})
 
 
 def _intersect_area(a: RectPlacement, x0: float, y0: float, x1: float, y1: float) -> float:
