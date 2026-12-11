@@ -165,7 +165,7 @@ def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch
 
 
 def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
-    from threading import get_ident
+    from threading import Event, get_ident
 
     from optimization.search_control import SearchStopped
 
@@ -175,23 +175,26 @@ def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
     window = MainWindow()
     gui_thread = get_ident()
     received = []
+    pause = Event()
 
     def calculate(*, control):
         assert get_ident() != gui_thread
         control.progress(40, "Проверка")
         try:
             while True:
-                QTest.qSleep(2)
+                pause.wait(0.002)
                 control.checkpoint()
         except SearchStopped:
             return "частичный результат"
 
     window.start_calculation("Проверка", calculate, lambda result, reason: received.append((result, reason)))
-    deadline = monotonic() + 3
-    while window.calculation_dialog.bar.value() != 40 and monotonic() < deadline:
-        QTest.qWait(5)
-    assert window.calculation_dialog.bar.value() == 40
-    window.calculation_dialog.cancel_button.click()
-    wait_for_calculation(window)
+    try:
+        deadline = monotonic() + 3
+        while window.calculation_dialog.bar.value() != 40 and monotonic() < deadline:
+            QTest.qWait(5)
+        assert window.calculation_dialog.bar.value() == 40
+    finally:
+        window.calculation_dialog.cancel_button.click()
+        wait_for_calculation(window)
     assert received == [("частичный результат", "Расчёт отменён.")]
     window.close()
