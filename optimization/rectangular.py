@@ -8,6 +8,8 @@ from dataclasses import dataclass, asdict, field, fields, replace
 from math import floor
 from typing import Literal
 
+from optimization.search_control import SearchControl, SearchStopped, continue_search
+
 
 @dataclass(frozen=True)
 class RectPlacement:
@@ -67,15 +69,20 @@ class RectPackingVariant:
     def total_boxes(self) -> int:
         return self.total_bundles * self.boxes_per_bundle
 
-    def to_dict(self) -> dict:
-        result = asdict(self)
+    def to_dict(self, *, compact=False) -> dict:
+        result = {f.name: getattr(self, f.name) for f in fields(self)
+                  if f.name not in ("placements", "layer_placements")}
         result["placements"] = [asdict(p) for p in self.placements]
-        result["layer_placements"] = [[asdict(p) for p in layer] for layer in self.layer_placements]
+        layers = self.layer_placements
+        cycle = 2 if len(layers) > 1 and layers[0] is not layers[1] else 1
+        if compact and layers and all(layer is layers[i % cycle] for i, layer in enumerate(layers)):
+            result["layer_cycle"] = [[asdict(p) for p in layer] for layer in layers[:cycle]]
+        else:
+            result["layer_placements"] = [[asdict(p) for p in layer] for layer in layers]
         result["bundles_per_layer"] = self.bundles_per_layer
         result["total_bundles"] = self.total_bundles
         result["total_boxes"] = self.total_boxes
         return result
-
 
     @classmethod
     def from_dict(cls, data: dict) -> "RectPackingVariant":
@@ -85,6 +92,11 @@ class RectPackingVariant:
             [RectPlacement(**item) for item in layer]
             for layer in data.get("layer_placements", [])
         ]
+        if "layer_cycle" in data and not values["layer_placements"]:
+            cycle = [[RectPlacement(**item) for item in layer] for layer in data["layer_cycle"]]
+            if not 1 <= len(cycle) <= min(2, values["layers"]) or any(not layer for layer in cycle):
+                raise ValueError("Некорректный цикл слоёв.")
+            values["layer_placements"] = [cycle[i % len(cycle)] for i in range(values["layers"])]
         variant = cls(**values)
         if not variant.placements or variant.layers < 1:
             raise ValueError("Пустая схема укладки.")
@@ -97,10 +109,11 @@ class RectPackingVariant:
 
     def display_offset(self) -> tuple[float, float]:
         layers = self.layer_placements or [self.placements]
-        min_x = min(p.x_mm for layer in layers for p in layer)
-        min_y = min(p.y_mm for layer in layers for p in layer)
-        max_x = max(p.right for layer in layers for p in layer)
-        max_y = max(p.top for layer in layers for p in layer)
+        distinct = {id(layer): layer for layer in layers}.values()
+        min_x = min(p.x_mm for layer in distinct for p in layer)
+        min_y = min(p.y_mm for layer in distinct for p in layer)
+        max_x = max(p.right for layer in distinct for p in layer)
+        max_y = max(p.top for layer in distinct for p in layer)
         return ((self.pallet_length_mm - min_x - max_x) / 2,
                 (self.pallet_width_mm - min_y - max_y) / 2)
 
@@ -155,13 +168,14 @@ def _metrics(placements: list[RectPlacement], pl: float, pw: float, bl: float, b
 
 def _maxrects(pl: float, pw: float, bl: float, bw: float,
               overhang_x: float, overhang_y: float, variant: int,
-              max_items: int = 10000) -> list[RectPlacement]:
+              max_items: int = 10000, *, checkpoint=continue_search) -> list[RectPlacement]:
     """MaxRects placement inside pallet bounds expanded by exactly the allowed overhang."""
     min_x, min_y = -overhang_x, -overhang_y
     env_w, env_h = pl + 2 * overhang_x, pw + 2 * overhang_y
     free = [(min_x, min_y, env_w, env_h)]
     placed: list[RectPlacement] = []
     while free and len(placed) < max_items:
+        checkpoint()
         best = None
         for fi, (fx, fy, fw, fh) in enumerate(free):
             for rotated in (False, True):
@@ -201,6 +215,7 @@ def _maxrects(pl: float, pw: float, bl: float, bw: float,
                 new_free.append((rx, p.top, rw, ry + rh - p.top))
         cleaned = []
         for r in new_free:
+            checkpoint()
             if r[2] <= 1e-8 or r[3] <= 1e-8:
                 continue
             if any(r != q and r[0] >= q[0] - 1e-8 and r[1] >= q[1] - 1e-8
@@ -215,7 +230,7 @@ def _maxrects(pl: float, pw: float, bl: float, bw: float,
 
 def _row_pattern(pl: float, pw: float, item_x: float, item_y: float,
                  overhang_x: float, overhang_y: float, stagger: bool,
-                 rotated: bool = False) -> list[RectPlacement]:
+                 rotated: bool = False, *, checkpoint=continue_search) -> list[RectPlacement]:
     """Build a regular grid for one fixed item orientation.
 
     Both 0° and 90° grids are essential: the best rectangular pallet layout is
@@ -225,6 +240,7 @@ def _row_pattern(pl: float, pw: float, item_x: float, item_y: float,
     y = -overhang_y
     row = 0
     while y + item_y <= pw + overhang_y + 1e-8:
+        checkpoint()
         offset = (item_x / 2.0) if stagger and row % 2 else 0.0
         x = -overhang_x + offset
         while x + item_x <= pl + overhang_x + 1e-8:
@@ -235,10 +251,11 @@ def _row_pattern(pl: float, pw: float, item_x: float, item_y: float,
     return result
 
 
-def _valid_nonoverlap(items: list[RectPlacement]) -> bool:
+def _valid_nonoverlap(items: list[RectPlacement], *, checkpoint=continue_search) -> bool:
     ordered = sorted(items, key=lambda p: p.x_mm)
     active: list[RectPlacement] = []
     for p in ordered:
+        checkpoint()
         active = [q for q in active if q.right > p.x_mm + 1e-8]
         for q in active:
             if (min(p.right, q.right) - max(p.x_mm, q.x_mm) > 1e-8
@@ -287,12 +304,14 @@ def _union_intersection_area(target: RectPlacement, supports: list[RectPlacement
     return min(target.length_mm * target.width_mm, area)
 
 
-def _minimum_support_percent(upper: list[RectPlacement], lower: list[RectPlacement]) -> float:
+def _minimum_support_percent(upper: list[RectPlacement], lower: list[RectPlacement],
+                             *, checkpoint=continue_search) -> float:
     if not upper:
         return 100.0
     lower_rectangles = {(p.x_mm, p.y_mm, p.length_mm, p.width_mm) for p in lower}
     values = []
     for item in upper:
+        checkpoint()
         if (item.x_mm, item.y_mm, item.length_mm, item.width_mm) in lower_rectangles:
             values.append(100.0)
             continue
@@ -308,7 +327,8 @@ def _layout_signature(items: list[RectPlacement]) -> frozenset[tuple[float, floa
 
 
 def _make_layer_schedule(base: list[RectPlacement], alternatives: list[list[RectPlacement]],
-                         layers: int, alternate_layers: bool, support_limit: float):
+                         layers: int, alternate_layers: bool, support_limit: float,
+                         *, checkpoint=continue_search):
     """Choose a cyclic A/B schedule only when every upper bundle meets support limit."""
     if not base:
         return [], 100.0, False
@@ -317,8 +337,8 @@ def _make_layer_schedule(base: list[RectPlacement], alternatives: list[list[Rect
         for candidate in alternatives:
             if len(base) != len(candidate) or _layout_signature(base) == _layout_signature(candidate):
                 continue
-            ab = _minimum_support_percent(candidate, base)
-            ba = _minimum_support_percent(base, candidate)
+            ab = _minimum_support_percent(candidate, base, checkpoint=checkpoint)
+            ba = _minimum_support_percent(base, candidate, checkpoint=checkpoint)
             score = min(ab, ba)
             if score + 1e-7 >= support_limit and (best_pair is None or score > best_pair[0]):
                 best_pair = (score, candidate)
@@ -346,7 +366,8 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                          max_overhang_mm: float = 0.0,
                          objective: Literal["max_density", "max_boxes"] = "max_boxes",
                          max_variants: int = 3, alternate_layers: bool = True,
-                         minimum_support_percent: float = 95.0) -> list[RectPackingVariant]:
+                         minimum_support_percent: float = 95.0,
+                         control: SearchControl | None = None) -> list[RectPackingVariant]:
     """Return distinct deterministic layouts; each edge overhang is bounded in millimetres."""
     vals = [pallet_length_mm, pallet_width_mm, max_total_height_mm,
             bundle_length_mm, bundle_width_mm, bundle_height_mm]
@@ -371,60 +392,70 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     if estimated_candidates > 25000:
         raise ValueError("Слишком мелкие пачки относительно паллеты: расчёт потребовал бы более 25 000 размещений на слой. Проверьте размеры пачки и единицы измерения.")
 
-    raw = [
-        _maxrects(pallet_length_mm, pallet_width_mm, bl, bw, max_overhang_mm, max_overhang_mm, 0),
-        _maxrects(pallet_length_mm, pallet_width_mm, bl, bw, max_overhang_mm, max_overhang_mm, 1),
-        _maxrects(pallet_length_mm, pallet_width_mm, bl, bw, max_overhang_mm, max_overhang_mm, 2),
-        # Test regular grids in both allowed orientations. A single-orientation
-        # row generator misses obvious solutions such as 4 x 2 for 400 x 300
-        # bundles on a 1200 x 800 pallet.
-        _row_pattern(pallet_length_mm, pallet_width_mm, bl, bw, max_overhang_mm, max_overhang_mm, False, False),
-        _row_pattern(pallet_length_mm, pallet_width_mm, bl, bw, max_overhang_mm, max_overhang_mm, True, False),
-        _row_pattern(pallet_length_mm, pallet_width_mm, bw, bl, max_overhang_mm, max_overhang_mm, False, True),
-        _row_pattern(pallet_length_mm, pallet_width_mm, bw, bl, max_overhang_mm, max_overhang_mm, True, True),
+    control = control or SearchControl()
+    checkpoint = control.checkpoint
+    pl, pw = pallet_length_mm, pallet_width_mm
+    overhang = max_overhang_mm
+    generators = [
+        (_maxrects, (pl, pw, bl, bw, overhang, overhang, strategy))
+        for strategy in range(3)
+    ] + [
+        (_row_pattern, (pl, pw, sx, sy, overhang, overhang, stagger, rotated))
+        for sx, sy, rotated in ((bl, bw, False), (bw, bl, True))
+        for stagger in (False, True)
     ]
 
-    unique: list[list[RectPlacement]] = []
-    signatures = set()
-    for items in raw:
-        if not items or not _valid_nonoverlap(items):
-            continue
-        # Hard safety gate: no candidate outside the user-defined envelope can survive.
-        if not _within_overhang(items, pallet_length_mm, pallet_width_mm, max_overhang_mm):
-            continue
-        signature = frozenset((round(p.x_mm, 3), round(p.y_mm, 3),
-                               round(p.length_mm, 3), round(p.width_mm, 3)) for p in items)
-        if signature in signatures:
-            continue
-        signatures.add(signature)
-        # Restore rotation semantics relative to the original user-entered L × W.
-        if swapped_input:
-            items = [RectPlacement(p.x_mm, p.y_mm, p.length_mm, p.width_mm, not p.rotated) for p in items]
-        unique.append(items)
+    candidates = {}
+    try:
+        # Establish a grid result first. Keep the original generator priorities
+        # for tie-breaking and for selecting which equal layouts to retain.
+        for completed, index in enumerate((3, 5, 4, 6, 0, 1, 2)):
+            control.progress(completed * 65 // len(generators), "Поиск схем слоя")
+            generate, args = generators[index]
+            items = generate(*args, checkpoint=checkpoint)
+            if not items or not _within_overhang(items, pl, pw, overhang):
+                continue
+            signature = _layout_signature(items)
+            previous = candidates.get(signature)
+            if previous is not None and previous[0] < index:
+                continue
+            if generate is _maxrects and not _valid_nonoverlap(items, checkpoint=checkpoint):
+                continue
+            if swapped_input:
+                items = [replace(p, rotated=not p.rotated) for p in items]
+            variant = _metrics(items, pl, pw, bundle_length_mm, bundle_width_mm,
+                               bundle_height_mm, boxes_per_bundle, layers, base_height_mm, objective, "")
+            variant.layer_placements = [items] * layers
+            candidates[signature] = index, variant
+    except SearchStopped:
+        pass
 
-    variants = []
-    for i, items in enumerate(unique):
-        # Prefer an A/B pair with the same bundle count and sufficient contact area.
-        schedule, support, alternating_used = _make_layer_schedule(
-            items, [candidate for candidate in unique
-                    if _layout_signature(candidate) != _layout_signature(items)],
-            layers, alternate_layers, minimum_support_percent,
-        )
-        if alternate_layers and layers > 1 and not alternating_used:
-            turned = _half_turn_layer(items)
-            if _within_overhang(turned, pallet_length_mm, pallet_width_mm, max_overhang_mm):
-                turned_support = min(_minimum_support_percent(turned, items),
-                                     _minimum_support_percent(items, turned))
-                if turned_support + 1e-7 >= 50.0:
-                    schedule = [turned if layer % 2 else items for layer in range(layers)]
-                    support, alternating_used = turned_support, True
-        variant = _metrics(items, pallet_length_mm, pallet_width_mm, bundle_length_mm, bundle_width_mm,
-                           bundle_height_mm, boxes_per_bundle, layers, base_height_mm, objective,
-                           f"Вариант {i + 1}")
-        variant.layer_placements = schedule or [items for _ in range(layers)]
-        variant.minimum_support_percent = support
-        variant.alternating_used = alternating_used
-        variants.append(variant)
+    variants = [variant for _, variant in sorted(candidates.values(), key=lambda entry: entry[0])]
+    if not control.stop_reason and alternate_layers and layers > 1:
+        try:
+            for index, variant in enumerate(variants):
+                control.progress(65 + index * 35 // len(variants), "Проверка опоры слоёв")
+                items = variant.placements
+                schedule, support, alternating_used = _make_layer_schedule(
+                    items, [other.placements for other in variants if other is not variant],
+                    layers, True, minimum_support_percent, checkpoint=checkpoint,
+                )
+                if not alternating_used:
+                    turned = _half_turn_layer(items)
+                    if _within_overhang(turned, pl, pw, overhang):
+                        turned_support = min(
+                            _minimum_support_percent(turned, items, checkpoint=checkpoint),
+                            _minimum_support_percent(items, turned, checkpoint=checkpoint),
+                        )
+                        if turned_support + 1e-7 >= 50.0:
+                            schedule = [turned if layer % 2 else items for layer in range(layers)]
+                            support, alternating_used = turned_support, True
+                variant.layer_placements = schedule
+                variant.minimum_support_percent = support
+                variant.alternating_used = alternating_used
+        except SearchStopped:
+            pass
+
     bundle_area = bl * bw
     pallet_area = pallet_length_mm * pallet_width_mm
     if objective == "max_density":

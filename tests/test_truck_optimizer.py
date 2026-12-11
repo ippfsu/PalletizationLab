@@ -54,3 +54,18 @@ def test_invalid_dimensions_and_counts():
         load(0, 100)
     with pytest.raises(ValueError):
         load(100, 100, count=0)
+
+
+def test_cancel_truck_keeps_best_completed_scheme():
+    from optimization.search_control import SearchControl
+
+    def stop_before_second_direction(percent, message):
+        if percent > 0:
+            control.cancel()
+
+    control = SearchControl(on_progress=stop_before_second_direction)
+    result = optimize_truck(length_mm=10, width_mm=5, height_mm=1, count=20,
+                            pallet=LoadedPallet(4, 3, 1, 10), control=control)
+    assert control.stop_reason == "Расчёт отменён."
+    assert len(result.placements) == 3
+    assert result.boxes == 30
