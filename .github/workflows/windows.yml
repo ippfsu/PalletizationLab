@@ -40,16 +40,22 @@ jobs:
             throw "Windows runtime check timed out"
           }
           if ($app.ExitCode -ne 0) { exit $app.ExitCode }
-      - name: Render complete pallet loads in the executable
+      - name: Render complete pallet loads with Windows OpenGL
+        id: native-rendering
+        continue-on-error: true
         env:
           QT_QPA_PLATFORM: offscreen
-        run: |
-          $log = "pallet-render-check.log"
-          $app = Start-Process -FilePath ".\dist\PalletizationLab\PalletizationLab.exe" -ArgumentList "--check-rendering", $log -PassThru
-          if (-not $app.WaitForExit(90000)) {
-            Stop-Process -Id $app.Id -Force
-            if (Test-Path $log) { Get-Content $log }
-            throw "Pallet rendering check timed out"
-          }
-          if (Test-Path $log) { Get-Content $log }
-          if ($app.ExitCode -ne 0) { exit $app.ExitCode }
+        run: ./.github/scripts/check-rendering.ps1
+      - name: Install software OpenGL for the rendering check
+        if: steps.native-rendering.outcome == 'failure'
+        id: mesa
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-mesa
+      - name: Render complete pallet loads with Mesa
+        if: steps.native-rendering.outcome == 'failure'
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MSYS2_ROOT: ${{ steps.mesa.outputs.msys2-location }}
+        run: ./.github/scripts/check-rendering.ps1 -MesaBin (Join-Path $env:MSYS2_ROOT 'mingw64/bin')
