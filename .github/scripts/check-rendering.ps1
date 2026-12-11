@@ -5,7 +5,7 @@ $log = Join-Path (Split-Path $executable) 'pallet-render-check.log'
 if (Test-Path $log) { Remove-Item $log }
 
 if ($MesaBin) {
-    $env:PATH = "$MesaBin;$env:PATH"
+    $env:PALLETIZATIONLAB_TEST_MESA_BIN = $MesaBin
     $env:GALLIUM_DRIVER = 'llvmpipe'
     $env:LIBGL_ALWAYS_SOFTWARE = '1'
     $driver = Join-Path (Split-Path $executable) 'opengl32.dll'
