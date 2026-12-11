@@ -1,12 +1,17 @@
 """Off-screen rendering check for the packaged application."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import numpy as np
+from PIL import Image
 from shapely.geometry import Polygon
 
 from optimization.rectangular import optimize_rectangular
 from optimization.search_control import SearchControl
 from visualization.pallet_scene import prepare_pallet_scene
 from visualization.viewport import draw_pallet_scene
+from visualization.view_controls import export_pallet_png, rotate_camera
 
 
 def check_pallet_rendering(report):
@@ -24,7 +29,7 @@ def check_pallet_rendering(report):
         scene = prepare_pallet_scene(layout, geometry=geometry, control=SearchControl())
         plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
         try:
-            draw_pallet_scene(plotter, scene)
+            drawn = draw_pallet_scene(plotter, scene)
             plotter.show(auto_close=False)
             actors = [
                 actor for actor in plotter.renderer.actors.values()
@@ -45,5 +50,33 @@ def check_pallet_rendering(report):
             if changed < 1000:
                 raise RuntimeError(f"{name}: the cargo changed only {changed} pixels.")
             report(f"{name}: {scene.bundle_count} bundles; {changed} foreground pixels.")
+            drawn.show_layer(plotter, scene.layers)
+            visible = sum(group[0].GetMapper().GetInput().GetNumberOfPoints()
+                          for _, _, group in drawn.groups if group[0].GetVisibility())
+            if visible != scene.bundles_per_layer or drawn.pallet.GetVisibility():
+                raise RuntimeError(f"{name}: the isolated layer contains {visible} bundles.")
+            position = np.asarray(plotter.camera.position)
+            for axis in range(3):
+                rotate_camera(plotter, axis, 15)
+                if not np.isclose(plotter.camera.position[axis], position[axis]):
+                    raise RuntimeError(f"{name}: rotation changed the fixed coordinate on axis {axis}.")
+                rotate_camera(plotter, axis, -15)
+                if not np.allclose(plotter.camera.position, position):
+                    raise RuntimeError(f"{name}: inverse rotation did not restore the camera.")
+            with TemporaryDirectory() as directory:
+                for transparent in (False, True):
+                    path = Path(directory) / "Вид.png"
+                    export_pallet_png(plotter, path, transparent=transparent, caption=drawn.caption)
+                    with Image.open(path) as image:
+                        if transparent:
+                            valid = image.mode == "RGBA" and image.getchannel("A").getextrema() == (0, 255)
+                        else:
+                            valid = image.mode == "RGB" and image.getpixel((0, 0)) == (255, 255, 255)
+                        if not valid:
+                            raise RuntimeError(f"{name}: invalid PNG background (transparent={transparent}).")
+            drawn.show_layer(plotter, 0)
+            if not all(actor.GetVisibility() for actor in actors) or not drawn.pallet.GetVisibility():
+                raise RuntimeError(f"{name}: full load was not restored after selecting a layer.")
+            report(f"{name}: layer isolation, X/Y/Z rotation and both PNG backgrounds passed.")
         finally:
             plotter.close()

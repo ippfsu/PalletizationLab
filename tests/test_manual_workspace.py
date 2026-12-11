@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QDialog
 from geometry.dxf_importer import import_dxf
 from gui.manual_layer_dialog import ManualLayerDialog
 from main import MainWindow
-from storage.project_manager import save_project
+from storage.project_manager import load_project, save_project
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +102,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     assert window.project.manual_active
     assert page.results_table.item(0, 1).text() == "3"
     manual = tmp_path / "manual"
-    window._save_to(manual)
+    window._save_to(manual / "project.json")
 
     reopened = MainWindow()
 
@@ -238,4 +238,43 @@ def test_cancel_render_phase_leaves_existing_pallet_scene(monkeypatch):
     assert window.project.results["rectangular_variants"] is previous
     assert window.pallet_page.viewport._label.text() == previous_text
     assert "отменена" in window.statusBar().currentMessage()
+    window.close()
+
+
+def test_save_as_uses_named_json_and_save_after_open_reuses_it(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    window.project.name = "Смена 1"
+    output = tmp_path / "схема для цеха.json"
+
+    def choose_file(dialog):
+        assert dialog.acceptMode() == QFileDialog.AcceptMode.AcceptSave
+        assert dialog.fileMode() == QFileDialog.FileMode.AnyFile
+        assert dialog.defaultSuffix() == "json"
+        assert Path(dialog.selectedFiles()[0]).name == "Смена 1.json"
+        dialog.selectFile(str(output.with_suffix("")))
+        return QDialog.DialogCode.Accepted
+
+    with patch("main.ensure_projects_root", return_value=tmp_path), patch.object(QFileDialog, "exec", choose_file):
+        window.save_project()
+    assert window.project_file == output
+    assert output.is_file()
+    assert not (tmp_path / "project.json").exists()
+
+    reopened = MainWindow()
+    with patch("main.ensure_projects_root", return_value=tmp_path), patch(
+        "main.QFileDialog.getOpenFileName", return_value=(str(output), "")
+    ):
+        reopened.open_project()
+    reopened.pallet_page.box_length.setValue(345)
+    reopened.save_project()
+    restored, _ = load_project(output)
+    assert restored.bundle.box_length_mm == 345
+    assert restored.name == "Смена 1"
+    assert not (tmp_path / "project.json").exists()
+    reopened.close()
     window.close()

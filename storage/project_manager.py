@@ -5,6 +5,7 @@ import filecmp
 import json
 import shutil
 import sys
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,8 @@ def ensure_projects_root() -> Path:
     root = projects_root()
     try:
         root.mkdir(parents=True, exist_ok=True)
-        probe = root / ".write_test"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink()
+        with NamedTemporaryFile(dir=root):
+            pass
     except OSError as exc:
         raise OSError(
             f"Нет доступа на запись в папку проектов:\n{root}\n\n"
@@ -36,13 +36,15 @@ def ensure_projects_root() -> Path:
     return root
 
 
-def save_project(project: Project, target_dir: str | Path, dxf_path: str | None = None) -> Path:
+def save_project(project: Project, target_dir: str | Path, dxf_path: str | None = None,
+                 *, filename: str = "project.json") -> Path:
+    if Path(filename).name != filename or Path(filename).suffix.lower() != ".json":
+        raise ValueError("Укажите имя файла проекта с расширением .json.")
     folder = Path(target_dir)
-    folder.mkdir(parents=True, exist_ok=True)
     try:
-        folder_probe = folder / ".write_test"
-        folder_probe.write_text("ok", encoding="utf-8")
-        folder_probe.unlink()
+        folder.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=folder):
+            pass
     except OSError as exc:
         raise OSError(f"Нет доступа на запись в папку проекта: {folder}") from exc
 
@@ -62,10 +64,16 @@ def save_project(project: Project, target_dir: str | Path, dxf_path: str | None 
             shutil.copy2(source, destination)
         data["bundle"]["dxf_source"] = (Path("geometry") / destination.name).as_posix()
 
-    output = folder / "project.json"
-    temp = folder / "project.json.tmp"
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp.replace(output)
+    output = folder / filename
+    temp = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
+            temp = Path(stream.name)
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+        temp.replace(output)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
     return output
 
 
