@@ -1,0 +1,241 @@
+from pathlib import Path
+import sys
+from time import monotonic
+from unittest.mock import Mock, patch
+
+import pytest
+
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog
+
+from geometry.dxf_importer import import_dxf
+from gui.manual_layer_dialog import ManualLayerDialog
+from main import MainWindow
+from storage.project_manager import save_project
+
+
+@pytest.fixture(autouse=True)
+def fail_on_unexpected_message_box(monkeypatch):
+    def unexpected(parent, title, message, *args, **kwargs):
+        pytest.fail(f"{title}: {message}", pytrace=False)
+
+    for name in ("warning", "critical", "information"):
+        monkeypatch.setattr(f"main.QMessageBox.{name}", unexpected)
+
+
+def wait_for_calculation(window):
+    deadline = monotonic() + 5
+    while window.calculation is not None and monotonic() < deadline:
+        QTest.qWait(5)
+    assert window.calculation is None
+
+
+def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.pallet_page
+    page.pallet_length.setValue(400)
+    page.pallet_width.setValue(500)
+    page.box_length.setValue(300)
+    page.box_width.setValue(200)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    window.select_pallet_variant(1)
+    wait_for_calculation(window)
+    automatic = save_project(window.project, tmp_path / "auto")
+
+    page.pallet_length.setValue(1200)
+    page.pallet_width.setValue(800)
+    source = (Path(__file__).parent / "fixtures" / "l_shape.dxf").resolve()
+    candidate = import_dxf(source).candidates[0]
+    window.dxf_path = str(source)
+    page.set_dxf_geometry(str(source), candidate)
+    window._collect_from_widgets()
+    layer = window.manual_layer()
+    dialog = ManualLayerDialog(layer, window)
+    dialog.show()
+    app.processEvents()
+    canvas = dialog.view.viewport()
+
+    def point(x, y):
+        return dialog.view.mapFromScene(QPointF(x, -y))
+
+    dialog.start_placement(False)
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(0, 0))
+    assert len(layer.placements) == 1
+    dialog.duplicate()
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(0, 0))
+    assert "пересекаются" in dialog.status.text()
+    assert len(layer.placements) == 2
+    dialog.duplicate()
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(600, 400))
+    assert len(layer.placements) == 3
+
+    dialog.rotate()
+    assert layer.placements[2].rotated
+    position = layer.profile(layer.placements[2]).representative_point()
+    start = point(position.x, position.y)
+    finish = point(position.x + 30, position.y + 30)
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(canvas, finish)
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=finish)
+    assert layer.placements[2].x_mm > 600
+    dialog.remove()
+    assert len(layer.placements) == 2
+    dialog.start_placement(False)
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(1200, 0))
+    assert len(layer.placements) == 3
+    assert "За рабочей областью" in dialog.status.text()
+    assert "пересекаются" in dialog.status.text()
+    assert dialog.apply_button.isEnabled()
+
+    def accept_edited_layer(draft, parent):
+        draft.placements[:] = dialog.layer.placements
+        return Mock(exec=Mock(return_value=QDialog.DialogCode.Accepted))
+
+    with patch("main.ManualLayerDialog", side_effect=accept_edited_layer):
+        window.edit_manual_layer()
+    wait_for_calculation(window)
+    assert window.project.manual_active
+    assert page.results_table.item(0, 1).text() == "3"
+    manual = tmp_path / "manual"
+    window._save_to(manual)
+
+    reopened = MainWindow()
+
+    def open_project(path):
+        with patch("main.ensure_projects_root", return_value=tmp_path), patch(
+            "main.QFileDialog.getOpenFileName", return_value=(str(path), "")
+        ):
+            reopened.open_project()
+        wait_for_calculation(reopened)
+
+    open_project(manual / "project.json")
+    assert reopened.project.manual_layer == layer.placements
+    assert reopened.pallet_page.results_table.item(0, 1).text() == "3"
+    open_project(automatic)
+    assert reopened.pallet_page.variant_selector.currentIndex() == 1
+    assert not reopened.project.manual_active
+    with patch("main.QInputDialog.getText", return_value=("Новый", True)):
+        reopened.new_project()
+    assert not reopened.pallet_variants
+    assert reopened.pallet_page.results_table.item(0, 1).text() == "—"
+    dialog.close()
+    window.close()
+    reopened.close()
+
+
+def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch):
+    from models.manual_layer import ManualPlacement
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    window.pallet_page.max_overhang.setValue(50)
+    window.pallet_page.support.setValue(50)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    truck = window.truck_page
+    assert truck.loaded_pallet.length_mm == 1300
+    assert truck.loaded_pallet.width_mm == 900
+    truck.length.setValue(1300)
+    truck.width.setValue(900)
+    truck.pallet_count.setValue(2)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert "Загружено паллет: 1" in truck.summary.text()
+    assert len(truck.plan.scene().items()) == 2
+    truck.height.setValue(100)
+    assert "не рассчитана" in truck.summary.text()
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert "выше кузова" in truck.summary.text()
+
+    source = (Path(__file__).parent / "fixtures" / "l_shape.dxf").resolve()
+    candidate = import_dxf(source).candidates[0]
+    window.pallet_page.set_dxf_geometry(str(source), candidate)
+    window.project.manual_layer = [ManualPlacement(-250, -20)]
+    window.show_manual_layer(window.manual_layer())
+    wait_for_calculation(window)
+    assert truck.loaded_pallet.length_mm == 1450
+    assert truck.loaded_pallet.width_mm == 820
+    window.clear_pallet_results()
+    assert not truck.calculate.isEnabled()
+    window.close()
+
+
+def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
+    from threading import Event, get_ident
+
+    from optimization.search_control import SearchStopped
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    gui_thread = get_ident()
+    received = []
+    pause = Event()
+
+    def calculate(*, control):
+        assert get_ident() != gui_thread
+        try:
+            control.progress(40, "Проверка")
+            while True:
+                pause.wait(0.002)
+                control.checkpoint()
+        except SearchStopped:
+            return "частичный результат"
+
+    window.start_calculation("Проверка", calculate, lambda result, reason: received.append((result, reason)))
+    try:
+        deadline = monotonic() + 3
+        while window.calculation_dialog.bar.value() != 40 and monotonic() < deadline:
+            QTest.qWait(5)
+        assert window.calculation_dialog.bar.value() == 40
+    finally:
+        if window.calculation_dialog is not None:
+            window.calculation_dialog.cancel_button.click()
+            wait_for_calculation(window)
+    assert received == [("частичный результат", "Расчёт отменён.")]
+    window.close()
+
+
+def test_cancel_render_phase_leaves_existing_pallet_scene(monkeypatch):
+    from threading import Event
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    previous = window.project.results["rectangular_variants"]
+    previous_text = window.pallet_page.viewport._label.text()
+    pause = Event()
+
+    def prepare(*args, control, **kwargs):
+        control.progress(40, "Подготовка 3D")
+        while not pause.wait(0.002):
+            control.checkpoint()
+
+    monkeypatch.setattr("main.prepare_pallet_scene", prepare)
+    window.pallet_page.box_length.setValue(350)
+    window.calculate_pallet()
+    try:
+        deadline = monotonic() + 5
+        while window.calculation_dialog.bar.value() < 70 and monotonic() < deadline:
+            QTest.qWait(5)
+        assert window.calculation_dialog.bar.value() == 74
+    finally:
+        if window.calculation_dialog is not None:
+            window.calculation_dialog.cancel_button.click()
+            wait_for_calculation(window)
+    assert window.project.results["rectangular_variants"] is previous
+    assert window.pallet_page.viewport._label.text() == previous_text
+    assert "отменена" in window.statusBar().currentMessage()
+    window.close()

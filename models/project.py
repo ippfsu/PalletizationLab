@@ -1,0 +1,86 @@
+"""Serializable project data models for Palletization Lab."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+import uuid
+
+from models.manual_layer import ManualPlacement
+
+
+@dataclass
+class PalletSettings:
+    length_mm: float = 1200.0
+    width_mm: float = 800.0
+    base_height_mm: float = 144.0
+    max_total_height_mm: float = 1800.0
+    max_overhang_mm: float = 0.0
+
+
+@dataclass
+class BundleSettings:
+    mode: str = "rectangular"
+    box_length_mm: float = 400.0
+    box_width_mm: float = 300.0
+    single_box_height_mm: float = 10.0
+    boxes_per_bundle: int = 20
+    dxf_source: str | None = None
+    mirror_enabled: bool = True
+    dxf_candidate_index: int = 0
+
+    @property
+    def bundle_height_mm(self) -> float:
+        return self.single_box_height_mm * self.boxes_per_bundle
+
+
+@dataclass
+class TruckSettings:
+    length_mm: float = 13600.0
+    width_mm: float = 2450.0
+    height_mm: float = 2700.0
+    pallet_count: int = 33
+
+
+@dataclass
+class OptimizationSettings:
+    alternate_layers: bool = True
+    minimum_support_percent: float = 95.0
+    time_limit_seconds: int = 60
+    random_seed: int = 42
+    objective: str = "max_boxes"
+
+
+@dataclass
+class Project:
+    schema_version: int = 1
+    project_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    name: str = "Новый проект"
+    pallet: PalletSettings = field(default_factory=PalletSettings)
+    bundle: BundleSettings = field(default_factory=BundleSettings)
+    truck: TruckSettings = field(default_factory=TruckSettings)
+    optimization: OptimizationSettings = field(default_factory=OptimizationSettings)
+    results: dict[str, Any] = field(default_factory=dict)
+    manual_layer: list[ManualPlacement] = field(default_factory=list)
+    manual_active: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Project":
+        return cls(
+            schema_version=int(data.get("schema_version", 1)),
+            project_id=str(data.get("project_id") or uuid.uuid4()),
+            name=str(data.get("name", "Новый проект")),
+            pallet=PalletSettings(**{
+                **{k: v for k, v in data.get("pallet", {}).items()
+                   if k not in {"overhang_warning_mm", "max_overhang_percent"}},
+                "max_overhang_mm": data.get("pallet", {}).get("max_overhang_mm", 0.0),
+            }),
+            bundle=BundleSettings(**data.get("bundle", {})),
+            truck=TruckSettings(**data.get("truck", {})),
+            optimization=OptimizationSettings(**data.get("optimization", {})),
+            results=data.get("results", {}),
+            manual_layer=[ManualPlacement(**item) for item in data.get("manual_layer", [])],
+            manual_active=data.get("manual_active", False),
+        )

@@ -1,0 +1,210 @@
+"""Top-down editing of one DXF layer."""
+
+from dataclasses import replace
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
+    QPushButton, QVBoxLayout,
+)
+
+from models.manual_layer import ManualPlacement
+
+
+def outline_path(shape):
+    path = QPainterPath()
+    for ring in (shape.exterior, *shape.interiors):
+        first, *points = ring.coords
+        path.moveTo(first[0], -first[1])
+        for x, y in points:
+            path.lineTo(x, -y)
+        path.closeSubpath()
+    return path
+
+
+class LayerView(QGraphicsView):
+    def __init__(self, editor):
+        super().__init__(QGraphicsScene(editor), editor)
+        self.editor = editor
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.drag_origin = None
+        self.setMinimumSize(550, 380)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        point = event.position().toPoint()
+        location = self.mapToScene(point)
+        if self.editor.pending:
+            self.editor.place(location.x(), -location.y())
+            return
+        item = self.itemAt(point)
+        self.editor.selected = item.data(0) if item else None
+        self.drag_origin = location if self.editor.selected is not None else None
+        self.editor.redraw()
+
+    def mouseMoveEvent(self, event):
+        if self.drag_origin is not None:
+            self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.drag_origin)
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.drag_origin is not None:
+            delta = self.mapToScene(event.position().toPoint()) - self.drag_origin
+            self.drag_origin = None
+            self.editor.finish_move(delta)
+        else:
+            super().mouseReleaseEvent(event)
+
+
+class ManualLayerDialog(QDialog):
+    def __init__(self, layer, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Ручная укладка DXF — вид сверху")
+        self.resize(820, 650)
+        self.layer = layer
+        self.selected = None
+        self.pending = None
+        layout = QVBoxLayout(self)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        add_button = QPushButton("Добавить")
+        self.rotate_button = QPushButton("Повернуть 90°")
+        self.duplicate_button = QPushButton("Дублировать")
+        self.remove_button = QPushButton("Удалить")
+        for button, action in (
+            (add_button, lambda: self.start_placement(False)),
+            (self.rotate_button, self.rotate),
+            (self.duplicate_button, self.duplicate),
+            (self.remove_button, self.remove),
+        ):
+            button.clicked.connect(action)
+            buttons.addWidget(button)
+        self.view = LayerView(self)
+        layout.addWidget(self.view)
+        self.info = QLabel()
+        self.status = QLabel("Выберите пачку и перетащите её мышью.")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.info)
+        layout.addWidget(self.status)
+        self.actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
+                                        QDialogButtonBox.StandardButton.Cancel)
+        self.apply_button = self.actions.button(QDialogButtonBox.StandardButton.Ok)
+        self.apply_button.setText("Применить")
+        self.actions.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        self.actions.accepted.connect(self.accept)
+        self.actions.rejected.connect(self.reject)
+        layout.addWidget(self.actions)
+        self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
+
+    def redraw(self, moving=None):
+        scene = self.view.scene()
+        scene.clear()
+        pen = QPen(QColor("#74839a"))
+        pen.setCosmetic(True)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        scene.addPath(outline_path(self.layer.envelope), pen)
+        pen = QPen(QColor("#a27d50"))
+        pen.setCosmetic(True)
+        scene.addPath(outline_path(self.layer.pallet), pen, QBrush(QColor("#eedec9")))
+        for index, placement in enumerate(self.layer.placements):
+            selected = index == self.selected
+            preview = moving is not None and selected
+            shown = moving if preview else placement
+            color = "#82b9ea" if selected else "#d2e3f2"
+            pen = QPen(QColor("#36516d"))
+            pen.setCosmetic(True)
+            item = scene.addPath(outline_path(self.layer.profile(shown)), pen, QBrush(QColor(color)))
+            item.setData(0, index)
+            item.setZValue(2 if selected else 1)
+        for button in (self.rotate_button, self.duplicate_button, self.remove_button):
+            button.setEnabled(self.selected is not None)
+        self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}")
+
+    def start_placement(self, rotated):
+        self.pending = ManualPlacement(0, 0, rotated)
+        self.status.setText("Щёлкните в точке нижнего левого угла габаритов новой пачки.")
+
+    def duplicate(self):
+        self.start_placement(self.layer.placements[self.selected].rotated)
+
+    def place(self, x, y):
+        placement = self.snap(replace(self.pending, x_mm=x, y_mm=y))
+        self.pending = None
+        self.apply_placement(placement, None)
+
+    def preview_move(self, delta):
+        self.redraw(self.moved_placement(delta))
+
+    def moved_placement(self, delta):
+        current = self.layer.placements[self.selected]
+        placement = replace(current, x_mm=current.x_mm + delta.x(),
+                            y_mm=current.y_mm - delta.y())
+        return self.snap(placement, self.selected)
+
+    def snap(self, placement, skip=None):
+        x0, y0, x1, y1 = self.layer.profile(placement).bounds
+        width, height = x1 - x0, y1 - y0
+        bounds = [self.layer.pallet.bounds, self.layer.envelope.bounds]
+        bounds.extend(self.layer.profile(p).bounds for index, p in enumerate(self.layer.placements)
+                      if index != skip)
+        xs = [x for left, _, right, _ in bounds for x in (left, right, left - width, right - width)]
+        ys = [y for _, bottom, _, top in bounds for y in (bottom, top, bottom - height, top - height)]
+        tolerance = 5 / self.view.transform().m11()
+
+        def nearest(value, guides):
+            candidate = min(guides, key=lambda guide: abs(guide - value))
+            return candidate if abs(candidate - value) <= tolerance else round(value, 2)
+
+        return replace(placement, x_mm=nearest(x0, xs), y_mm=nearest(y0, ys))
+
+
+    def finish_move(self, delta):
+        if delta.isNull():
+            return
+        self.apply_placement(self.moved_placement(delta), self.selected)
+
+    def rotate(self):
+        self.pending = None
+        current = self.layer.placements[self.selected]
+        x0, y0, x1, y1 = self.layer.profile(current).bounds
+        shift = ((x1 - x0) - (y1 - y0)) / 2
+        self.apply_placement(replace(current, x_mm=current.x_mm + shift, y_mm=current.y_mm - shift,
+                                     rotated=not current.rotated), self.selected)
+
+    def remove(self):
+        self.pending = None
+        self.layer.placements.pop(self.selected)
+        self.selected = None
+        self.refresh_after_edit("Пачка удалена.")
+
+    def apply_placement(self, placement, index):
+        if index is None:
+            self.selected = len(self.layer.placements)
+            self.layer.placements.append(placement)
+        else:
+            self.layer.placements[index] = placement
+        self.refresh_after_edit("Положение сохранено.")
+
+    def refresh_after_edit(self, message):
+        bounds = [self.layer.envelope.bounds]
+        bounds.extend(self.layer.profile(p).bounds for p in self.layer.placements)
+        x0 = min(b[0] for b in bounds)
+        y0 = min(b[1] for b in bounds)
+        x1 = max(b[2] for b in bounds)
+        y1 = max(b[3] for b in bounds)
+        padding = max(x1 - x0, y1 - y0) * 0.06
+        rect = QRectF(x0 - padding, -y1 - padding, x1 - x0 + 2 * padding, y1 - y0 + 2 * padding)
+        if rect != self.view.sceneRect():
+            self.view.setSceneRect(rect)
+            self.view.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.redraw()
+        self.status.setText(self.layer.warnings() or message)
