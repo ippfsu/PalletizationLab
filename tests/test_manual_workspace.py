@@ -179,8 +179,8 @@ def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
 
     def calculate(*, control):
         assert get_ident() != gui_thread
-        control.progress(40, "Проверка")
         try:
+            control.progress(40, "Проверка")
             while True:
                 pause.wait(0.002)
                 control.checkpoint()
@@ -194,7 +194,8 @@ def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
             QTest.qWait(5)
         assert window.calculation_dialog.bar.value() == 40
     finally:
-        window.calculation_dialog.cancel_button.click()
-        wait_for_calculation(window)
+        if window.calculation_dialog is not None:
+            window.calculation_dialog.cancel_button.click()
+            wait_for_calculation(window)
     assert received == [("частичный результат", "Расчёт отменён.")]
     window.close()
