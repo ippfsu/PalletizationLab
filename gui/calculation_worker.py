@@ -3,24 +3,48 @@
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
 
-from optimization.search_control import SearchControl
+from optimization.search_control import SearchControl, SearchStopped
 
 
 class CalculationWorker(QThread):
     progress = Signal(int, str)
 
-    def __init__(self, parent, calculate, limit_seconds):
+    def __init__(self, parent, calculate, limit_seconds, prepare=None):
         super().__init__(parent)
         self.calculate = calculate
         self.limit_seconds = limit_seconds
-        self.control = SearchControl(on_progress=self.progress.emit)
+        self.prepare = prepare
+        self.control = SearchControl(on_progress=self.search_progress)
+        self.scene_control = SearchControl(on_progress=self.scene_progress)
+        self.scene = None
         self.result = None
         self.error = None
+
+    @property
+    def cancelled(self):
+        return self.control.cancelled or self.scene_control.cancelled
+
+    def cancel(self):
+        self.control.cancel()
+        self.scene_control.cancel()
+
+    def search_progress(self, percent, message):
+        self.progress.emit(percent * 60 // 100 if self.prepare else percent, message)
+
+    def scene_progress(self, percent, message):
+        start = 60 if self.calculate else 0
+        self.progress.emit(start + percent * (95 - start) // 100, message)
 
     def run(self):
         try:
             self.control.start_timer(self.limit_seconds)
-            self.result = self.calculate(control=self.control)
+            if self.calculate:
+                self.result = self.calculate(control=self.control)
+            if self.prepare and not self.cancelled:
+                self.scene_control.checkpoint()
+                self.scene = self.prepare(self.result, control=self.scene_control)
+        except SearchStopped:
+            pass
         except Exception as exc:
             self.error = exc
 
@@ -47,6 +71,6 @@ class CalculationProgress(QDialog):
             self.label.setText(message)
 
     def reject(self):
-        self.worker.control.cancel()
+        self.worker.cancel()
         self.cancel_button.setEnabled(False)
-        self.label.setText("Остановка расчёта…")
+        self.label.setText("Остановка операции…")
