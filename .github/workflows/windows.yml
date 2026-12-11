@@ -1,0 +1,41 @@
+name: Windows checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+      - name: Check Python source
+        run: python -m compileall -q .
+      - name: Build Windows executable
+        run: >-
+          python -m PyInstaller --noconfirm --clean --windowed --onedir
+          --name PalletizationLab --add-data "resources;resources" main.py
+      - name: Check the executable runtime
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $app = Start-Process -FilePath ".\dist\PalletizationLab\PalletizationLab.exe" -ArgumentList "--check-runtime" -PassThru
+          if (-not $app.WaitForExit(60000)) {
+            Stop-Process -Id $app.Id -Force
+            throw "Windows runtime check timed out"
+          }
+          if ($app.ExitCode -ne 0) { exit $app.ExitCode }

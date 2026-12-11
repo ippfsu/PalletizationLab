@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtGui import QAction
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.styles import APP_STYLE
+from gui.calculation_worker import CalculationProgress, CalculationWorker
 from gui.workspace import PalletWorkspace, TruckWorkspace
 from models.project import Project
 from storage.project_manager import ensure_projects_root, load_project, save_project
@@ -27,6 +29,9 @@ class MainWindow(QMainWindow):
         self.project = Project()
         self.project_dir: Path | None = None
         self.dxf_path: str | None = None
+        self.calculation = None
+        self.calculation_dialog = None
+        self.close_after_calculation = False
         self.setWindowTitle("Palletization Lab — Новый проект")
         self.resize(1440, 900)
         self.setMinimumSize(1100, 700)
@@ -304,7 +309,42 @@ class MainWindow(QMainWindow):
         for row, value in enumerate(values):
             table.item(row, 1).setText(value)
 
+    def start_calculation(self, title, calculate, on_result):
+        if self.calculation is not None:
+            return
+        worker = CalculationWorker(self, calculate, self.project.optimization.time_limit_seconds)
+        dialog = CalculationProgress(self, title, worker)
+        self.calculation = worker
+        self.calculation_dialog = dialog
+        self.calculation_result_handler = on_result
+        worker.finished.connect(self.finish_calculation)
+        dialog.show()
+        worker.start()
+
+    def finish_calculation(self):
+        worker, dialog = self.calculation, self.calculation_dialog
+        self.calculation = self.calculation_dialog = None
+        dialog.accept()
+        dialog.deleteLater()
+        worker.deleteLater()
+        if self.close_after_calculation:
+            self.close()
+        elif worker.error is not None:
+            QMessageBox.warning(self, dialog.windowTitle(), str(worker.error))
+        else:
+            self.calculation_result_handler(worker.result, worker.control.stop_reason)
+
+    def closeEvent(self, event):
+        if self.calculation is not None:
+            event.ignore()
+            self.close_after_calculation = True
+            self.calculation_dialog.reject()
+            return
+        super().closeEvent(event)
+
     def calculate_pallet(self):
+        if self.calculation is not None:
+            return
         self._collect_from_widgets()
         try:
             bundle_height = self.project.bundle.bundle_height_mm
@@ -321,7 +361,8 @@ class MainWindow(QMainWindow):
 
             # Automatic placement always uses axis-aligned bounding rectangles.
             # DXF is retained only as the visual extrusion profile in the 3D view.
-            variants = optimize_rectangular(
+            calculate = partial(
+                optimize_rectangular,
                 pallet_length_mm=self.project.pallet.length_mm,
                 pallet_width_mm=self.project.pallet.width_mm,
                 base_height_mm=self.project.pallet.base_height_mm,
@@ -338,18 +379,27 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Невозможно рассчитать укладку", str(exc))
             return
+        mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
+        self.start_calculation("Расчёт укладки", calculate, partial(self.show_calculated_pallet, mode))
+
+    def show_calculated_pallet(self, mode, variants, stop_reason):
         if not variants:
-            QMessageBox.information(self, "Результат", "Не удалось найти допустимую схему размещения.")
+            if stop_reason:
+                self.statusBar().showMessage(f"{stop_reason} Новая допустимая схема не найдена.")
+            else:
+                QMessageBox.information(self, "Результат", "Не удалось найти допустимую схему размещения.")
             return
         self.pallet_variants = variants
-        self.pallet_variant_mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
+        self.pallet_variant_mode = mode
         self.project.manual_active = False
         self.populate_variants()
-        self.project.results["rectangular_variants"] = [v.to_dict() for v in variants]
+        self.project.results["rectangular_variants"] = [v.to_dict(compact=True) for v in variants]
         self.project.results["pallet_variant_mode"] = self.pallet_variant_mode
         self.select_pallet_variant(0)
         best = self.pallet_variants[0].display_metrics()
-        if best.max_overhang_mm > 1e-7:
+        if stop_reason:
+            self.statusBar().showMessage(f"{stop_reason} Показана лучшая найденная схема.")
+        elif best.max_overhang_mm > 1e-7:
             self.statusBar().showMessage(
                 f"Расчёт завершён. Использован свес {best.max_overhang_mm:.1f} мм "
                 f"(разрешено до {self.project.pallet.max_overhang_mm:.1f} мм)."
@@ -390,18 +440,21 @@ class MainWindow(QMainWindow):
 
     def calculate_truck(self):
         pallet = self.truck_page.loaded_pallet
-        if pallet is None:
+        if pallet is None or self.calculation is not None:
             return
         self.truck_page.write_project(self.project)
         truck = self.project.truck
-        try:
-            result = optimize_truck(length_mm=truck.length_mm, width_mm=truck.width_mm,
-                                    height_mm=truck.height_mm, count=truck.pallet_count,
-                                    pallet=pallet)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Загрузка автомобиля", str(exc))
-            return
-        self.truck_page.show_layout(result)
+        calculate = partial(optimize_truck, length_mm=truck.length_mm, width_mm=truck.width_mm,
+                            height_mm=truck.height_mm, count=truck.pallet_count, pallet=pallet)
+        self.start_calculation("Загрузка автомобиля", calculate, self.show_calculated_truck)
+
+    def show_calculated_truck(self, result, stop_reason):
+        if result.placements or not stop_reason:
+            self.truck_page.show_layout(result)
+        if stop_reason:
+            detail = ("Показана лучшая найденная схема." if result.placements
+                      else "Допустимая схема не найдена до остановки.")
+            self.statusBar().showMessage(f"{stop_reason} {detail}")
 
     def save_project(self):
         self._collect_from_widgets()
@@ -443,6 +496,17 @@ def main():
     app.setApplicationName("Palletization Lab")
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
+    if sys.argv[1:] == ["--check-runtime"]:
+        import pyvista
+        from pyvistaqt import QtInteractor
+        from PySide6.QtGui import QPixmap
+
+        icons = Path(__file__).resolve().parent / "resources" / "icons"
+        if (not QtInteractor or pyvista.Box().n_cells != 6
+                or any(QPixmap(str(icons / name)).isNull()
+                       for name in ("spin_up.png", "spin_down.png"))):
+            sys.exit(1)
+        return
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

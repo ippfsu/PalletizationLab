@@ -213,3 +213,54 @@ def test_rectangular_variant_can_restore_legacy_and_half_turned_placements():
     restored = RectPackingVariant.from_dict(data)
     assert not restored.layer_placements
     assert not any(p.half_turned for p in restored.placements)
+
+
+def test_cancel_after_first_grid_returns_valid_partial_pallet():
+    from optimization.search_control import SearchControl
+
+    def stop_after_first(percent, message):
+        if percent > 0:
+            control.cancel()
+
+    control = SearchControl(on_progress=stop_after_first)
+    best = run(control=control)[0]
+    assert control.stop_reason == "Расчёт отменён."
+    assert _valid_nonoverlap(best.placements)
+    assert best.max_overhang_mm == 0
+    assert best.layers == 8
+    assert not best.alternating_used
+
+
+def test_cancellation_during_support_check_preserves_best_base():
+    from optimization.search_control import SearchControl
+
+    def stop_on_support(percent, message):
+        if percent >= 65:
+            control.cancel()
+
+    control = SearchControl(on_progress=stop_on_support)
+    best = run(control=control)[0]
+    assert control.stop_reason
+    assert best.bundles_per_layer == 8
+    assert all(layer is best.placements for layer in best.layer_placements)
+
+
+def test_expired_deadline_returns_no_unverified_result():
+    from optimization.search_control import SearchControl
+
+    control = SearchControl(limit_seconds=0)
+    assert run(control=control) == []
+    assert control.stop_reason == "Истёк лимит времени."
+
+
+def test_compact_cycle_round_trip_keeps_half_turn_and_reuses_layers():
+    from optimization.rectangular import RectPackingVariant
+
+    best = run(pallet_length_mm=400, pallet_width_mm=500,
+               bundle_length_mm=300, bundle_width_mm=200)[0]
+    data = best.to_dict(compact=True)
+    assert len(data["layer_cycle"]) == 2
+    assert "layer_placements" not in data
+    restored = RectPackingVariant.from_dict(data)
+    assert restored.to_dict() == best.to_dict()
+    assert restored.layer_placements[0] is restored.layer_placements[2]

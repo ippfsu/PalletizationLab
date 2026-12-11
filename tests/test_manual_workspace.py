@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+from time import monotonic
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QPointF, Qt
@@ -10,6 +11,13 @@ from geometry.dxf_importer import import_dxf
 from gui.manual_layer_dialog import ManualLayerDialog
 from main import MainWindow
 from storage.project_manager import save_project
+
+
+def wait_for_calculation(window):
+    deadline = monotonic() + 5
+    while window.calculation is not None and monotonic() < deadline:
+        QTest.qWait(5)
+    assert window.calculation is None
 
 
 def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
@@ -23,6 +31,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     page.box_length.setValue(300)
     page.box_width.setValue(200)
     window.calculate_pallet()
+    wait_for_calculation(window)
     window.select_pallet_variant(1)
     automatic = save_project(window.project, tmp_path / "auto")
 
@@ -115,6 +124,7 @@ def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch
     window.pallet_page.max_overhang.setValue(50)
     window.pallet_page.support.setValue(50)
     window.calculate_pallet()
+    wait_for_calculation(window)
     truck = window.truck_page
     assert truck.loaded_pallet.length_mm == 1300
     assert truck.loaded_pallet.width_mm == 900
@@ -122,11 +132,13 @@ def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch
     truck.width.setValue(900)
     truck.pallet_count.setValue(2)
     truck.calculate.click()
+    wait_for_calculation(window)
     assert "Загружено паллет: 1" in truck.summary.text()
     assert len(truck.plan.scene().items()) == 2
     truck.height.setValue(100)
     assert "не рассчитана" in truck.summary.text()
     truck.calculate.click()
+    wait_for_calculation(window)
     assert "выше кузова" in truck.summary.text()
 
     source = (Path(__file__).parent / "fixtures" / "l_shape.dxf").resolve()
@@ -138,4 +150,37 @@ def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch
     assert truck.loaded_pallet.width_mm == 820
     window.clear_pallet_results()
     assert not truck.calculate.isEnabled()
+    window.close()
+
+
+def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
+    from threading import get_ident
+
+    from optimization.search_control import SearchStopped
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    gui_thread = get_ident()
+    received = []
+
+    def calculate(*, control):
+        assert get_ident() != gui_thread
+        control.progress(40, "Проверка")
+        try:
+            while True:
+                QTest.qSleep(2)
+                control.checkpoint()
+        except SearchStopped:
+            return "частичный результат"
+
+    window.start_calculation("Проверка", calculate, lambda result, reason: received.append((result, reason)))
+    deadline = monotonic() + 3
+    while window.calculation_dialog.bar.value() != 40 and monotonic() < deadline:
+        QTest.qWait(5)
+    assert window.calculation_dialog.bar.value() == 40
+    window.calculation_dialog.cancel_button.click()
+    wait_for_calculation(window)
+    assert received == [("частичный результат", "Расчёт отменён.")]
     window.close()
