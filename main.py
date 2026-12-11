@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 import sys
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QTabWidget, QFileDialog, QMessageBox,
@@ -29,7 +30,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.project = Project()
-        self.project_dir: Path | None = None
+        self.project_file: Path | None = None
         self.dxf_path: str | None = None
         self.calculation = None
         self.calculation_dialog = None
@@ -97,7 +98,7 @@ class MainWindow(QMainWindow):
         if not accepted:
             return
         self.project = Project(name=name.strip() or "Новый проект")
-        self.project_dir = None
+        self.project_file = None
         self.dxf_path = None
         self._load_into_widgets()
         self.pallet_page.clear_dxf_geometry()
@@ -106,19 +107,16 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Создан новый проект.")
 
     def open_project(self):
-        try:
-            start = str(ensure_projects_root())
-        except OSError as exc:
-            QMessageBox.critical(self, "Ошибка доступа", str(exc)); return
+        start = str(self.project_dialog_directory())
         filename, _ = QFileDialog.getOpenFileName(self, "Открыть проект", start, "Проект Palletization Lab (*.json)")
         if not filename:
             return
         try:
-            project, folder = load_project(filename)
+            project, _ = load_project(filename)
         except Exception as exc:
             QMessageBox.critical(self, "Не удалось открыть проект", str(exc)); return
         self.project = project
-        self.project_dir = folder
+        self.project_file = Path(filename).resolve()
         self.dxf_path = project.bundle.dxf_source if project.bundle.dxf_source else None
         self._load_into_widgets()
         self.pallet_page.clear_dxf_geometry()
@@ -528,29 +526,39 @@ class MainWindow(QMainWindow):
 
     def save_project(self):
         self._collect_from_widgets()
-        if self.project_dir is None:
+        if self.project_file is None:
             self.save_project_as()
             return
-        self._save_to(self.project_dir)
+        self._save_to(self.project_file)
+
+    def project_dialog_directory(self):
+        if self.project_file is not None:
+            return self.project_file.parent
+        try:
+            return ensure_projects_root()
+        except OSError:
+            return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
 
     def save_project_as(self):
         self._collect_from_widgets()
-        try:
-            root = ensure_projects_root()
-        except OSError as exc:
-            QMessageBox.critical(self, "Ошибка доступа", str(exc)); return
-        folder = QFileDialog.getExistingDirectory(self, "Выберите папку проекта", str(root))
-        if not folder:
-            return
-        self._save_to(Path(folder))
+        root = self.project_dialog_directory()
+        default_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", self.project.name).strip(" .")
+        dialog = QFileDialog(self, "Сохранить проект как", str(root), "Проект Palletization Lab (*.json)")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setFileMode(QFileDialog.FileMode.AnyFile)
+        dialog.setDefaultSuffix("json")
+        dialog.selectFile(self.project_file.name if self.project_file else f"{default_name or 'Проект'}.json")
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._save_to(Path(dialog.selectedFiles()[0]))
 
-    def _save_to(self, folder: Path):
+    def _save_to(self, filename: Path):
         try:
-            output = save_project(self.project, folder, self.dxf_path)
+            output = save_project(self.project, filename.parent, self.dxf_path, filename=filename.name)
             saved_project, _ = load_project(output)
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка сохранения", str(exc)); return
-        self.project_dir = Path(folder)
+            QMessageBox.critical(self, "Ошибка сохранения", str(exc))
+            return
+        self.project_file = output.resolve()
         if self.dxf_path:
             self.dxf_path = saved_project.bundle.dxf_source
             self.project.bundle.dxf_source = self.dxf_path

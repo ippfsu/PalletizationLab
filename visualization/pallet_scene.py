@@ -20,6 +20,7 @@ class PalletScene:
     pallet_size: tuple[float, float, float]
     bundles_per_layer: int
     layers: int
+    bundle_height_mm: float
     batches: tuple[BundleInstances, ...]
     caption: str = ""
 
@@ -87,4 +88,4 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
         batches.append(BundleInstances(positions, mesh=mesh))
     control.progress(100, "3D-модель подготовлена")
     return PalletScene((variant.pallet_length_mm, variant.pallet_width_mm, base),
-                       variant.bundles_per_layer, variant.layers, tuple(batches), caption)
+                       variant.bundles_per_layer, variant.layers, height, tuple(batches), caption)
