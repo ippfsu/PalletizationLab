@@ -27,8 +27,12 @@ class SearchControl:
     def cancel(self):
         self._stop.set()
 
+    @property
+    def cancelled(self):
+        return self._stop.is_set()
+
     def checkpoint(self):
-        if self._stop.is_set():
+        if self.cancelled:
             self.stop_reason = "Расчёт отменён."
         elif self._deadline is not None and monotonic() >= self._deadline:
             self.stop_reason = "Истёк лимит времени."

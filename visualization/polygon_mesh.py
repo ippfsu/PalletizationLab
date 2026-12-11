@@ -4,8 +4,10 @@ from __future__ import annotations
 from shapely.geometry import Polygon
 from shapely.ops import triangulate
 
+from optimization.search_control import continue_search
 
-def polygon_prism_mesh_data(poly: Polygon, z0: float, z1: float):
+
+def polygon_prism_mesh_data(poly: Polygon, z0: float, z1: float, *, checkpoint=continue_search):
     """Return points, faces and boundary lines for one extruded polygon.
 
     Top and bottom are triangulated only inside the polygon. Side walls are
@@ -32,6 +34,7 @@ def polygon_prism_mesh_data(poly: Polygon, z0: float, z1: float):
     # Capped top and bottom. Delaunay triangles outside the polygon or across
     # holes are excluded by the exact covers predicate.
     for tri in triangulate(poly):
+        checkpoint()
         if not poly.covers(tri):
             continue
         coords = list(tri.exterior.coords)[:3]
@@ -43,6 +46,7 @@ def polygon_prism_mesh_data(poly: Polygon, z0: float, z1: float):
     # Close the shell only along actual polygon boundaries (outer and holes).
     rings = [poly.exterior, *poly.interiors]
     for ring in rings:
+        checkpoint()
         coords = list(ring.coords)
         ring_bottom = [vertex(x, y, z0) for x, y in coords]
         ring_top = [vertex(x, y, z1) for x, y in coords]

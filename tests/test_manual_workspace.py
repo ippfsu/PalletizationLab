@@ -44,6 +44,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     window.calculate_pallet()
     wait_for_calculation(window)
     window.select_pallet_variant(1)
+    wait_for_calculation(window)
     automatic = save_project(window.project, tmp_path / "auto")
 
     page.pallet_length.setValue(1200)
@@ -97,6 +98,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
 
     with patch("main.ManualLayerDialog", side_effect=accept_edited_layer):
         window.edit_manual_layer()
+    wait_for_calculation(window)
     assert window.project.manual_active
     assert page.results_table.item(0, 1).text() == "3"
     manual = tmp_path / "manual"
@@ -109,6 +111,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
             "main.QFileDialog.getOpenFileName", return_value=(str(path), "")
         ):
             reopened.open_project()
+        wait_for_calculation(reopened)
 
     open_project(manual / "project.json")
     assert reopened.project.manual_layer == layer.placements
@@ -157,6 +160,7 @@ def test_truck_uses_selected_loaded_dimensions_and_clears_stale_plan(monkeypatch
     window.pallet_page.set_dxf_geometry(str(source), candidate)
     window.project.manual_layer = [ManualPlacement(-250, -20)]
     window.show_manual_layer(window.manual_layer())
+    wait_for_calculation(window)
     assert truck.loaded_pallet.length_mm == 1450
     assert truck.loaded_pallet.width_mm == 820
     window.clear_pallet_results()
@@ -198,4 +202,40 @@ def test_cancel_button_stops_worker_and_keeps_partial_result(monkeypatch):
             window.calculation_dialog.cancel_button.click()
             wait_for_calculation(window)
     assert received == [("частичный результат", "Расчёт отменён.")]
+    window.close()
+
+
+def test_cancel_render_phase_leaves_existing_pallet_scene(monkeypatch):
+    from threading import Event
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    previous = window.project.results["rectangular_variants"]
+    previous_text = window.pallet_page.viewport._label.text()
+    pause = Event()
+
+    def prepare(*args, control, **kwargs):
+        control.progress(40, "Подготовка 3D")
+        while not pause.wait(0.002):
+            control.checkpoint()
+
+    monkeypatch.setattr("main.prepare_pallet_scene", prepare)
+    window.pallet_page.box_length.setValue(350)
+    window.calculate_pallet()
+    try:
+        deadline = monotonic() + 5
+        while window.calculation_dialog.bar.value() < 70 and monotonic() < deadline:
+            QTest.qWait(5)
+        assert window.calculation_dialog.bar.value() == 74
+    finally:
+        if window.calculation_dialog is not None:
+            window.calculation_dialog.cancel_button.click()
+            wait_for_calculation(window)
+    assert window.project.results["rectangular_variants"] is previous
+    assert window.pallet_page.viewport._label.text() == previous_text
+    assert "отменена" in window.statusBar().currentMessage()
     window.close()

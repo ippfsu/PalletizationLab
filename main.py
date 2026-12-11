@@ -4,6 +4,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QTabWidget, QFileDialog, QMessageBox,
@@ -21,6 +22,7 @@ from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
 from optimization.truck import LoadedPallet, optimize_truck
+from visualization.pallet_scene import prepare_pallet_scene
 
 
 class MainWindow(QMainWindow):
@@ -267,18 +269,34 @@ class MainWindow(QMainWindow):
         dialog = ManualLayerDialog(layer, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.show_manual_layer(layer)
-            self.project.bundle.mode = "dxf_bounds"
-            self.pallet_page.bundle_mode.setCurrentIndex(1)
-            self.project.manual_layer = layer.placements
-            self.project.manual_active = True
 
     def show_manual_layer(self, layer):
-        self.clear_pallet_results()
+        def prepare(_result, *, control):
+            scene = prepare_pallet_scene(layer, geometry=layer.geometry, manual=True, control=control)
+            return scene, layer.summary(), layer.warnings()
+
         if not layer.placements:
+            self.apply_manual_scene(layer, None, None, "")
+            return
+        self.start_calculation("Ручная укладка DXF", None,
+                               lambda _result, _reason, prepared: self.apply_manual_scene(layer, *prepared),
+                               prepare=prepare)
+
+    def apply_manual_scene(self, layer, scene, summary, warnings):
+        if scene is None:
+            self.clear_pallet_results()
+        else:
+            self.pallet_page.viewport.show_pallet_scene(scene)
+            self.pallet_variants = []
+            self.populate_variants()
+        self.project.bundle.mode = "dxf_bounds"
+        self.pallet_page.bundle_mode.setCurrentIndex(1)
+        self.project.manual_layer = layer.placements
+        self.project.manual_active = True
+        if scene is None:
             self.statusBar().showMessage("Ручная схема пуста.")
             return
-        fill, edges, area, support = layer.summary()
-        self.pallet_page.viewport.set_dxf_rectangular_layout(layer, layer.geometry, manual=True)
+        fill, edges, area, support = summary
         self.show_pallet_values([
             str(layer.bundles_per_layer),
             str(layer.layers),
@@ -297,7 +315,7 @@ class MainWindow(QMainWindow):
             layer.base_height_mm + layer.layers * layer.bundle_height_mm,
             layer.total_bundles * layer.boxes_per_bundle,
         ))
-        self.statusBar().showMessage(layer.warnings() or "Ручная схема DXF применена.")
+        self.statusBar().showMessage(warnings or "Ручная схема DXF применена.")
 
     @staticmethod
     def format_overhang(maximum, left, right, front, back):
@@ -309,30 +327,56 @@ class MainWindow(QMainWindow):
         for row, value in enumerate(values):
             table.item(row, 1).setText(value)
 
-    def start_calculation(self, title, calculate, on_result):
+    def start_calculation(self, title, calculate, on_result, *, prepare=None, on_cancel=None):
         if self.calculation is not None:
             return
-        worker = CalculationWorker(self, calculate, self.project.optimization.time_limit_seconds)
+        worker = CalculationWorker(self, calculate, self.project.optimization.time_limit_seconds, prepare)
         dialog = CalculationProgress(self, title, worker)
         self.calculation = worker
         self.calculation_dialog = dialog
         self.calculation_result_handler = on_result
+        self.calculation_cancel_handler = on_cancel
         worker.finished.connect(self.finish_calculation)
         dialog.show()
         worker.start()
 
     def finish_calculation(self):
         worker, dialog = self.calculation, self.calculation_dialog
-        self.calculation = self.calculation_dialog = None
-        dialog.accept()
-        dialog.deleteLater()
-        worker.deleteLater()
+        if worker.prepare and worker.scene is not None and not worker.cancelled and worker.error is None:
+            dialog.update_progress(96, "Вывод 3D-модели")
+            # Let Qt repaint and process a pending Cancel before submitting the frame.
+            QTimer.singleShot(0, self.present_calculation)
+        else:
+            self.present_calculation()
+
+    def present_calculation(self):
+        worker, dialog = self.calculation, self.calculation_dialog
+        error = worker.error
+        try:
+            if self.close_after_calculation:
+                pass
+            elif worker.cancelled and worker.prepare:
+                if self.calculation_cancel_handler:
+                    self.calculation_cancel_handler()
+                self.statusBar().showMessage("Операция отменена. Сохранена предыдущая сцена.")
+            elif error is None:
+                if worker.prepare:
+                    self.calculation_result_handler(worker.result, worker.control.stop_reason, worker.scene)
+                else:
+                    self.calculation_result_handler(worker.result, worker.control.stop_reason)
+                dialog.update_progress(100, "Готово")
+        except Exception as exc:
+            error = exc
+        finally:
+            self.calculation = self.calculation_dialog = None
+            title = dialog.windowTitle()
+            dialog.accept()
+            dialog.deleteLater()
+            worker.deleteLater()
         if self.close_after_calculation:
             self.close()
-        elif worker.error is not None:
-            QMessageBox.warning(self, dialog.windowTitle(), str(worker.error))
-        else:
-            self.calculation_result_handler(worker.result, worker.control.stop_reason)
+        elif error is not None:
+            QMessageBox.warning(self, title, str(error))
 
     def closeEvent(self, event):
         if self.calculation is not None:
@@ -380,23 +424,38 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Невозможно рассчитать укладку", str(exc))
             return
         mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
-        self.start_calculation("Расчёт укладки", calculate, partial(self.show_calculated_pallet, mode))
+        geometry = self.pallet_page.dxf_geometry if use_dxf_bounds else None
 
-    def show_calculated_pallet(self, mode, variants, stop_reason):
+        def prepare(variants, *, control):
+            if not variants:
+                return None
+            scene = prepare_pallet_scene(variants[0], geometry=geometry, control=control)
+            saved = []
+            for variant in variants:
+                control.checkpoint()
+                saved.append(variant.to_dict(compact=True))
+            return scene, variants[0].display_metrics(), saved
+
+        self.start_calculation("Расчёт и отрисовка укладки", calculate,
+                               partial(self.show_calculated_pallet, mode), prepare=prepare)
+
+    def show_calculated_pallet(self, mode, variants, stop_reason, prepared):
         if not variants:
             if stop_reason:
                 self.statusBar().showMessage(f"{stop_reason} Новая допустимая схема не найдена.")
             else:
-                QMessageBox.information(self, "Результат", "Не удалось найти допустимую схему размещения.")
+                self.statusBar().showMessage("Не удалось найти допустимую схему размещения.")
             return
+        scene, metrics, saved = prepared
+        self.pallet_page.viewport.show_pallet_scene(scene)
         self.pallet_variants = variants
         self.pallet_variant_mode = mode
         self.project.manual_active = False
         self.populate_variants()
-        self.project.results["rectangular_variants"] = [v.to_dict(compact=True) for v in variants]
+        self.project.results["rectangular_variants"] = saved
         self.project.results["pallet_variant_mode"] = self.pallet_variant_mode
-        self.select_pallet_variant(0)
-        best = self.pallet_variants[0].display_metrics()
+        self.show_variant_details(0, metrics)
+        best = metrics
         if stop_reason:
             self.statusBar().showMessage(f"{stop_reason} Показана лучшая найденная схема.")
         elif best.max_overhang_mm > 1e-7:
@@ -408,10 +467,25 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Расчёт завершён без свеса. Найдено вариантов: {len(self.pallet_variants)}")
 
     def select_pallet_variant(self, index: int):
-        if not self.pallet_variants or index < 0 or index >= len(self.pallet_variants):
+        if self.calculation is not None or not 0 <= index < len(self.pallet_variants):
             return
         variant = self.pallet_variants[index]
-        metrics = variant.display_metrics()
+        geometry = self.pallet_page.dxf_geometry if self.pallet_variant_mode == "dxf_bounds" else None
+        previous = self.project.results.get("selected_pallet_variant", 0)
+
+        def prepare(_result, *, control):
+            return prepare_pallet_scene(variant, geometry=geometry, control=control), variant.display_metrics()
+
+        def apply(_result, _reason, prepared):
+            scene, metrics = prepared
+            self.pallet_page.viewport.show_pallet_scene(scene)
+            self.show_variant_details(index, metrics)
+
+        self.start_calculation("Отрисовка варианта", None, apply, prepare=prepare,
+                               on_cancel=lambda: self.populate_variants(previous))
+
+    def show_variant_details(self, index, metrics):
+        variant = self.pallet_variants[index]
         values = [
             str(variant.bundles_per_layer),
             str(variant.layers),
@@ -426,10 +500,6 @@ class MainWindow(QMainWindow):
             f"{variant.minimum_support_percent:.1f} %" + (" (A/B)" if variant.alternating_used else " (одинаковые слои)"),
         ]
         self.show_pallet_values(values)
-        if self.pallet_variant_mode == "dxf_bounds" and self.pallet_page.dxf_geometry is not None:
-            self.pallet_page.viewport.set_dxf_rectangular_layout(variant, self.pallet_page.dxf_geometry)
-        else:
-            self.pallet_page.viewport.set_pallet_layout(variant)
         self.project.results["selected_pallet_variant"] = index
         self.truck_page.set_loaded_pallet(LoadedPallet(
             variant.pallet_length_mm + metrics.overhang_left_mm + metrics.overhang_right_mm,
@@ -506,6 +576,24 @@ def main():
                 or any(QPixmap(str(icons / name)).isNull()
                        for name in ("spin_up.png", "spin_down.png"))):
             sys.exit(1)
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-rendering":
+        from contextlib import nullcontext
+        import os
+        from traceback import format_exc
+
+        from visualization.render_check import check_pallet_rendering
+
+        with Path(sys.argv[2]).open("w", encoding="utf-8") as log:
+            try:
+                mesa_bin = os.environ.get("PALLETIZATIONLAB_TEST_MESA_BIN")
+                dll_directory = (os.add_dll_directory(mesa_bin)
+                                 if os.name == "nt" and mesa_bin else nullcontext())
+                with dll_directory:
+                    check_pallet_rendering(lambda line: print(line, file=log, flush=True))
+            except Exception:
+                log.write(format_exc())
+                sys.exit(1)
         return
     window = MainWindow()
     window.show()

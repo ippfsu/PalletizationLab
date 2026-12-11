@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
 from PySide6.QtCore import Qt
-from visualization.placement_transform import place_dxf_profile
 
 
 class Viewport(QFrame):
@@ -47,102 +46,63 @@ class Viewport(QFrame):
         else:
             self._label.setText("Схема укладки отсутствует")
 
-    def set_pallet_layout(self, variant):
-        """Display a rectangular layout centred on the pallet, without changing calculation coordinates."""
-        dx, dy = variant.display_offset()
+    def show_pallet_scene(self, scene):
         if self.plotter is None:
             self._label.setText(
-                "Расчёт выполнен.\n\n3D-отображение требует установленного PyVista/VTK.\n"
-                f"Пачек на слое: {variant.bundles_per_layer}; слоёв: {variant.layers}"
+                "3D-отображение требует установленного PyVista/VTK.\n"
+                f"Пачек: {scene.bundle_count}; слоёв: {scene.layers}"
             )
             return
-        import pyvista as pv
-        self.plotter.clear()
-        pallet = pv.Box(bounds=(0, variant.pallet_length_mm, 0, variant.pallet_width_mm,
-                                0, max(1.0, variant.base_height_mm)))
-        self.plotter.add_mesh(pallet, color="#b88b55", show_edges=True, opacity=0.95)
-        display_limit = 500
-        displayed = 0
-        for layer in range(variant.layers):
-            z0 = variant.base_height_mm + layer * variant.bundle_height_mm
-            z1 = z0 + variant.bundle_height_mm
-            layer_items = variant.layer_placements[layer] if getattr(variant, "layer_placements", None) else variant.placements
-            for placement in layer_items:
-                if displayed >= display_limit:
-                    break
-                bundle = pv.Box(bounds=(placement.x_mm+dx, placement.x_mm+placement.length_mm+dx,
-                                        placement.y_mm+dy, placement.y_mm+placement.width_mm+dy,
-                                        z0, z1))
-                self.plotter.add_mesh(bundle, color="#d5dce3", show_edges=True, line_width=1)
-                displayed += 1
-            if displayed >= display_limit:
-                break
-        if variant.total_bundles > display_limit:
-            self.plotter.add_text(
-                f"Упрощённый просмотр: показано {displayed} из {variant.total_bundles} пачек",
-                position="upper_left", font_size=10, color="white"
-            )
-        self.plotter.add_axes()
-        self.plotter.set_background("#202833")
-        self.plotter.view_isometric()
-        self.plotter.reset_camera()
-
-
-    def set_dxf_rectangular_layout(self, variant, geometry, *, manual=False):
-        """Place by bounding rectangles but render the imported DXF as an extrusion."""
-        from shapely import affinity
-        from visualization.polygon_mesh import polygon_prism_mesh_data
-
-        minx, miny, _maxx, _maxy = geometry.bounds
-        local_geometry = affinity.translate(geometry, xoff=-minx, yoff=-miny)
-        dx, dy = (0, 0) if manual else variant.display_offset()
-
-        if self.plotter is None:
-            self._label.setText(
-                ("Ручная схема DXF.\n\n" if manual else "Расчёт выполнен по прямоугольным габаритам DXF.\n\n") +
-                "На 3D-модели пачки отображаются по контуру DXF; для 3D требуется PyVista/VTK.\n"
-                f"Пачек на слое: {variant.bundles_per_layer}; слоёв: {variant.layers}"
-            )
-            return
-
-        import pyvista as pv
-        self.plotter.clear()
-        pallet = pv.Box(bounds=(0, variant.pallet_length_mm, 0, variant.pallet_width_mm,
-                                0, max(1.0, variant.base_height_mm)))
-        self.plotter.add_mesh(pallet, color="#b88b55", show_edges=True, opacity=0.95)
-        display_limit = 250
-        displayed = 0
-        for layer in range(variant.layers):
-            z0 = variant.base_height_mm + layer * variant.bundle_height_mm
-            z1 = z0 + variant.bundle_height_mm
-            layer_items = variant.layer_placements[layer] if getattr(variant, "layer_placements", None) else variant.placements
-            for placement in layer_items:
-                if displayed >= display_limit:
-                    break
-                shape = variant.profile(placement) if manual else place_dxf_profile(
-                    local_geometry, placement, dx, dy)
-                points, faces, lines = polygon_prism_mesh_data(shape, z0, z1)
-                solid = pv.PolyData(points, faces)
-                self.plotter.add_mesh(solid, color="#d5dce3", show_edges=False, smooth_shading=True)
-                boundary = pv.PolyData(points, lines=lines)
-                self.plotter.add_mesh(boundary, color="#8795a5", line_width=1,
-                                      render_lines_as_tubes=False)
-                displayed += 1
-            if displayed >= display_limit:
-                break
-        if variant.total_bundles > display_limit:
-            self.plotter.add_text(
-                f"Упрощённый просмотр: показано {displayed} из {variant.total_bundles} пачек",
-                position="upper_left", font_size=10, color="white"
-            )
-        self.plotter.add_text("Ручная схема DXF" if manual else "Раскладка рассчитана по габаритным прямоугольникам DXF",
-                              position="lower_left", font_size=9, color="white")
-        self.plotter.add_axes()
-        self.plotter.set_background("#202833")
-        self.plotter.view_isometric()
-        self.plotter.reset_camera()
+        draw_pallet_scene(self.plotter, scene)
 
     def closeEvent(self, event):
         if self.plotter is not None:
             self.plotter.close()
         super().closeEvent(event)
+
+
+def draw_pallet_scene(plotter, scene):
+    """Submit each orientation as one instanced draw, then present one frame."""
+    import pyvista as pv
+    from vtkmodules.vtkRenderingCore import vtkActor, vtkGlyph3DMapper
+
+    def bundle_actor(points, mesh, color, *, show_edges=False):
+        mapper = vtkGlyph3DMapper()
+        mapper.SetInputData(points)
+        mapper.SetSourceData(mesh)
+        mapper.ScalingOff()
+        mapper.OrientOff()
+        actor = vtkActor()
+        actor.SetMapper(mapper)
+        properties = actor.GetProperty()
+        properties.SetColor(pv.Color(color).float_rgb)
+        properties.SetEdgeVisibility(show_edges)
+        properties.SetEdgeColor(pv.Color("#8795a5").float_rgb)
+        return actor
+
+    # Build actors before replacing the previous scene.
+    actors = []
+    for batch in scene.batches:
+        points = pv.PolyData(batch.origins, force_float=False)
+        if batch.size is not None:
+            x, y, z = batch.size
+            mesh = pv.Box(bounds=(0, x, 0, y, 0, z))
+            actors.append(bundle_actor(points, mesh, "#d5dce3", show_edges=True))
+        else:
+            vertices, faces, lines = batch.mesh
+            actors.append(bundle_actor(points, pv.PolyData(vertices, faces), "#d5dce3"))
+            actors.append(bundle_actor(points, pv.PolyData(vertices, lines=lines), "#8795a5"))
+
+    length, width, base = scene.pallet_size
+    pallet = pv.Box(bounds=(0, length, 0, width, 0, max(1.0, base)))
+    plotter.clear()
+    plotter.add_mesh(pallet, color="#b88b55", show_edges=True, render=False)
+    for actor in actors:
+        plotter.add_actor(actor, reset_camera=False, render=False)
+    if scene.caption:
+        plotter.add_text(scene.caption, position="lower_left", font_size=9, color="white", render=False)
+    plotter.add_axes()
+    plotter.set_background("#202833")
+    plotter.view_isometric(render=False)
+    plotter.reset_camera(render=False)
+    plotter.render()
