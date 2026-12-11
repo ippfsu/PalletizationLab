@@ -3,6 +3,8 @@ import sys
 from time import monotonic
 from unittest.mock import Mock, patch
 
+import pytest
+
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
@@ -11,6 +13,15 @@ from geometry.dxf_importer import import_dxf
 from gui.manual_layer_dialog import ManualLayerDialog
 from main import MainWindow
 from storage.project_manager import save_project
+
+
+@pytest.fixture(autouse=True)
+def fail_on_unexpected_message_box(monkeypatch):
+    def unexpected(parent, title, message, *args, **kwargs):
+        pytest.fail(f"{title}: {message}", pytrace=False)
+
+    for name in ("warning", "critical", "information"):
+        monkeypatch.setattr(f"main.QMessageBox.{name}", unexpected)
 
 
 def wait_for_calculation(window):
