@@ -40,3 +40,16 @@ jobs:
             throw "Windows runtime check timed out"
           }
           if ($app.ExitCode -ne 0) { exit $app.ExitCode }
+      - name: Render complete pallet loads in the executable
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $log = "pallet-render-check.log"
+          $app = Start-Process -FilePath ".\dist\PalletizationLab\PalletizationLab.exe" -ArgumentList "--check-rendering", $log -PassThru
+          if (-not $app.WaitForExit(90000)) {
+            Stop-Process -Id $app.Id -Force
+            if (Test-Path $log) { Get-Content $log }
+            throw "Pallet rendering check timed out"
+          }
+          if (Test-Path $log) { Get-Content $log }
+          if ($app.ExitCode -ne 0) { exit $app.ExitCode }

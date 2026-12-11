@@ -577,6 +577,18 @@ def main():
                        for name in ("spin_up.png", "spin_down.png"))):
             sys.exit(1)
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-rendering":
+        from traceback import format_exc
+
+        from visualization.render_check import check_pallet_rendering
+
+        with Path(sys.argv[2]).open("w", encoding="utf-8") as log:
+            try:
+                check_pallet_rendering(lambda line: print(line, file=log, flush=True))
+            except Exception:
+                log.write(format_exc())
+                sys.exit(1)
+        return
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
