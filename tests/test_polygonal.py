@@ -65,3 +65,38 @@ def test_full_profiles(shape):
     assert box(0, 0, 12, 9).covers(material)
     assert material.area == pytest.approx(len(parts)*shape.area)
     assert best.fill_percent == pytest.approx(100*material.area/108)
+
+
+@pytest.mark.parametrize("name,w,h,counts", [
+    ("l_shape", 1200, 800, [126, 120, 81]),
+    ("u_shape", 1200, 1000, [125, 120, 110]),
+    ("l_shape", 170, 160, [3, 2, 1]),
+    ("u_shape", 210, 210, [4, 3]),
+])
+def test_mixed_strips_and_free_regions(name, w, h, counts):
+    shape = import_dxf(Path(__file__).parent / "fixtures" / (name+".dxf")).candidates[0].geometry
+    results = solve(shape, w, h)
+    assert [v.total_bundles for v in results] == counts
+    for result in results:
+        loaded = RectPackingVariant.from_dict(result.to_dict(compact=True))
+        parts = [place_dxf_profile(shape, p, *loaded.display_offset()) for p in loaded.placements]
+        material = union_all(parts)
+        assert box(0, 0, w, h).covers(material)
+        assert material.area == pytest.approx(shape.area * len(parts))
+        assert loaded.fill_percent == pytest.approx(100 * material.area / (w*h))
+        assert loaded.max_overhang_mm == 0
+
+
+def test_strip_timeout_preserves_validated_grid():
+    shape = import_dxf(Path(__file__).parent / "fixtures/l_shape.dxf").candidates[0].geometry
+
+    def stop_after_pairs(percent, message):
+        if percent >= 86:
+            control.start_timer(0)
+
+    control = SearchControl(on_progress=stop_after_pairs)
+    result = optimize_polygonal(geometry=shape, control=control, pallet_length_mm=1200,
+                                pallet_width_mm=800, base_height_mm=10, max_total_height_mm=500,
+                                bundle_height_mm=20, boxes_per_bundle=5)
+    assert control.stop_reason
+    assert result[0].total_bundles == 120

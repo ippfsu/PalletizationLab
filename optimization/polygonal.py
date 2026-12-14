@@ -1,11 +1,13 @@
-"""One-layer DXF packing by repeated contact pairs and a rectangular baseline."""
+"""One-layer DXF packing by contact pairs, mixed strips and free-region filling."""
 from dataclasses import replace
 from math import floor
 
-from shapely import Polygon, STRtree, affinity, box
+import numpy as np
+from shapely import Polygon, STRtree, affinity, box, get_parts, prepare, union_all
 
 from geometry.orientation import orient
 from optimization.rectangular import RectPlacement, optimize_rectangular
+from optimization.strips import Block, pack_strips
 from optimization.search_control import SearchControl, SearchStopped
 
 
@@ -35,38 +37,126 @@ def _offsets(a, b, axis, low, high):
     return sorted((v for v in values if low <= v <= high), key=lambda v: (abs(v), v))
 
 
-def _blocks(poses, width, height, control):
+def _blocks(poses, width, height, control, target):
     """Align edges independently on X and Y, allowing overlap of bounding boxes."""
+    anchors = [_anchors(a) for a, _ in poses]
     for i, (a, p) in enumerate(poses):
-        control.progress(65 + 30 * i // len(poses), "Совмещение выступов и вырезов")
+        control.progress(65 + 20 * i // len(poses), "Совмещение выступов и вырезов")
         pair_area = 2*a.area
-        for b, q in poses[i:]:
-            aa, bb = _anchors(a), _anchors(b)
+        for j, (b, q) in enumerate(poses[i:], i):
+            aa, bb = anchors[i], anchors[j]
             xs = _offsets(aa, bb, 0, max(-q.length_mm, p.length_mm-width),
                           min(p.length_mm, width-q.length_mm))
             ys = _offsets(aa, bb, 1, max(-q.width_mm, p.width_mm-height),
                           min(p.width_mm, height-q.width_mm))
-            for x in xs:
-                for y in ys:
-                    control.checkpoint()
-                    w = max(p.length_mm, x + q.length_mm) - min(0, x)
-                    h = max(p.width_mm, y + q.width_mm) - min(0, y)
-                    if w*h < pair_area - 1e-8:
-                        continue
-                    nx, ny = floor(width / w), floor(height / h)
-                    yield nx * ny * 2, (nx, ny, w, h, p, q, x, y, a, b)
+            # Filter the product of offsets in bulk, especially for curved DXF.
+            xs, ys = np.asarray(xs), np.asarray(ys)
+            ws = np.maximum(p.length_mm, xs + q.length_mm) - np.minimum(0, xs)
+            hs = np.maximum(p.width_mm, ys + q.width_mm) - np.minimum(0, ys)
+            counts = 2 * np.outer(np.floor(width/ws), np.floor(height/hs))
+            areas = np.outer(ws, hs)
+            valid = (areas >= pair_area - 1e-8) & (counts > 0)
+            # On dense profiles, also try direct vertex contacts for mixed rows.
+            # The full product is retained for any improving periodic grid.
+            dense = len(xs)*len(ys) > 1024
+            if dense:
+                xi = {value: k for k, value in enumerate(xs)}
+                yi = {value: k for k, value in enumerate(ys)}
+                contacts = np.zeros_like(valid)
+                for u in aa:
+                    for v in bb:
+                        m, n = xi.get(u[0]-v[0]), yi.get(u[1]-v[1])
+                        if m is not None and n is not None:
+                            contacts[m, n] = True
+                valid &= (counts > target) | contacts
+            for m, n in zip(*np.nonzero(valid)):
+                control.checkpoint()
+                yield (int(counts[m, n]), float(ws[m]), float(hs[n]), p, q,
+                       float(xs[m]), float(ys[n]), a, b)
 
 
-def _repeat(block, control):
-    nx, ny, w, h, p, q, x, y, a, b = block
-    if not a.relate_pattern(affinity.translate(b, x, y), "F********"):
-        return []
+def _grid(block, width, height, control):
     items = []
-    for j in range(ny):
-        for i in range(nx):
+    for j in range(floor(height / block.height)):
+        control.checkpoint()
+        for i in range(floor(width / block.width)):
+            items.extend(replace(p, x_mm=i*block.width+p.x_mm, y_mm=j*block.height+p.y_mm)
+                         for p in block.items)
+    return items
+
+
+def _layouts(poses, width, height, target, control):
+    # A smaller pair can replace a larger pair anywhere inside a rectangular strip.
+    pairs = {}
+    for count, w, h, p, q, x, y, a, b in _blocks(poses, width, height, control, target):
+        if any(u <= w and v <= h for u, v in pairs):
+            continue
+        if not a.relate_pattern(affinity.translate(b, x, y), "F********"):
+            continue
+        block = Block(w, h, (replace(p, x_mm=max(0, -x), y_mm=max(0, -y)),
+                             replace(q, x_mm=max(0, x), y_mm=max(0, y))))
+        pairs = {(u, v): k for (u, v), k in pairs.items() if u < w or v < h}
+        pairs[w, h] = block
+        if count > target:
+            yield "По контуру", _grid(block, width, height, control)
+            target = count
+    singles = {(p.length_mm, p.width_mm): Block(p.length_mm, p.width_mm, (p,))
+               for _, p in poses}
+    blocks = [*singles.values(), *pairs.values()]
+    for vertical in (False, True):
+        control.progress(86 + 5*vertical, "Заполнение свободных полос")
+        yield ("По столбцам" if vertical else "По рядам",
+               pack_strips(blocks, width, height, vertical, control))
+
+
+def _fill(placements, poses, zone, width, height, upper, control):
+    """Fit singles in connected free regions, including open recesses of pairs."""
+    # Normalize the layout to the envelope corner so opposing margins combine.
+    left = min(p.x_mm for p in placements)
+    bottom = min(p.y_mm for p in placements)
+    items = [replace(p, x_mm=p.x_mm-left, y_mm=p.y_mm-bottom) for p in placements]
+    profiles = {}
+    occupied = []
+    for p in items:
+        control.checkpoint()
+        key = (90*p.rotated + 180*p.half_turned, p.flipped)
+        if key not in profiles:
+            profiles[key] = orient(zone, *key)
+        occupied.append(affinity.translate(profiles[key], p.x_mm, p.y_mm))
+    # Batch unions keep cancellation responsive on large pallets.
+    while len(occupied) > 1:
+        merged = []
+        for i in range(0, len(occupied), 64):
             control.checkpoint()
-            u, v = i*w - min(0, x), j*h - min(0, y)
-            items.extend((replace(p, x_mm=u, y_mm=v), replace(q, x_mm=u+x, y_mm=v+y)))
+            merged.append(union_all(occupied[i:i+64]))
+        occupied = merged
+    free = box(0, 0, width, height).difference(occupied[0])
+    pending = list(get_parts(free))
+    anchors = [(_anchors(s), s, p) for s, p in poses]
+    while pending and len(items) < upper:
+        control.checkpoint()
+        region = pending.pop()
+        if region.area < zone.area - 1e-8:
+            continue
+        x0, y0, x1, y1 = region.bounds
+        points = _anchors(region)[2:]
+        points.extend([(x0, y0), (x1, y1), (x0, y1), (x1, y0)])
+        prepare(region)
+        for vertices, shape, p in anchors:
+            if x1-x0 < p.length_mm or y1-y0 < p.width_mm:
+                continue
+            shifts = {(u-x, v-y) for u, v in points for x, y in vertices
+                      if x0 <= u-x <= x1-p.length_mm and y0 <= v-y <= y1-p.width_mm}
+            for dx, dy in sorted(shifts, key=lambda t: (t[1], t[0])):
+                control.checkpoint()
+                candidate = affinity.translate(shape, dx, dy)
+                if region.covers(candidate):
+                    items.append(replace(p, x_mm=dx, y_mm=dy))
+                    pending.extend(get_parts(region.difference(candidate)))
+                    break
+            else:
+                continue
+            break
     return items
 
 
@@ -120,28 +210,40 @@ def optimize_polygonal(*, geometry, control=None, **options):
         return []
     template = replace(variants[0], layer_placements=[], name="По габаритам")
     baseline = _measure(template, geometry, limit, control)
+    previous = None
     best = baseline
     try:
         if best is None or best.bundles_per_layer < upper:
             poses = [(s, p) for s, p in _poses(zone) if p.length_mm <= width and p.width_mm <= height]
-            for count, block in _blocks(poses, width, height, control):
-                if count <= (best.bundles_per_layer if best else 0) or count > upper:
+            target = best.bundles_per_layer if best else 0
+            for name, items in _layouts(poses, width, height, target, control):
+                if not items or len(items) > upper or (best and len(items) <= best.bundles_per_layer):
                     continue
-                items = _repeat(block, control)
-                if not items:
-                    continue
-                candidate = _measure(replace(template, placements=items, name="По контуру"),
+                candidate = _measure(replace(template, placements=items, name=name),
                                      geometry, limit, control)
                 if candidate:
+                    if best is not baseline and best and best.name != name:
+                        previous = best
                     best = candidate
-                    if count == upper:
+                    if len(items) == upper:
                         break
+            if best and best.bundles_per_layer < upper and poses:
+                control.progress(95, "Проверка свободных участков")
+                items = _fill(best.placements, poses, zone, width, height, upper, control)
+                if len(items) > best.bundles_per_layer:
+                    candidate = _measure(replace(template, placements=items, name="С дозаполнением"),
+                                         geometry, limit, control)
+                    if candidate:
+                        previous = best if best is not baseline else None
+                        best = candidate
     except SearchStopped:
         if control.cancelled:
             raise
     if best is None:
         return []
     results = [best]
+    if previous:
+        results.append(previous)
     if baseline and best is not baseline:
         results.append(baseline)
-    return results
+    return results[:options.get("max_variants", 3)]
