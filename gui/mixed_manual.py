@@ -1,0 +1,83 @@
+"""Top view of the selected elevation of a mixed pallet."""
+
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtGui import QBrush, QColor, QPen
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel
+
+from gui.manual_layer_dialog import ManualLayerDialog, outline_path
+from models.mixed_manual import MixedLayer, Piece
+from visualization.pallet_scene import mixed_color
+
+
+class MixedDialog(ManualLayerDialog):
+    def __init__(self, project, positions, parent=None):
+        layer = MixedLayer(project, positions)
+        # Resolve files before interactive edits so missing DXFs fail at open.
+        for i in range(len(project.order)):
+            layer.profile(Piece(0, 0, item=i))
+        super().__init__(layer, parent)
+        self.setWindowTitle("Ручная смешанная раскладка — вид сверху")
+        self.resize(940, 700)
+        bar = QHBoxLayout()
+        self.layout().insertLayout(0, bar)
+        self.layout().insertWidget(1, QLabel(
+            "Правки действуют до пересчёта, изменения заказа или закрытия проекта. В JSON они пока не сохраняются."))
+        self.types = QComboBox()
+        self.level = QComboBox()
+        for i, row in enumerate(project.order):
+            b = row.bundle
+            self.types.addItem(f"{i+1}. {row.name} · {b.box_length_mm:g} × "
+                               f"{b.box_width_mm:g} × {b.bundle_height_mm:g} мм")
+            self.types.setItemData(i, QColor(mixed_color(i)), Qt.ItemDataRole.BackgroundRole)
+        bar.addWidget(QLabel("Тип пачки"))
+        bar.addWidget(self.types, 1)
+        bar.addWidget(QLabel("Основание от пола, мм"))
+        bar.addWidget(self.level)
+        self.level.currentIndexChanged.connect(self.change_level)
+        self.types.currentIndexChanged.connect(self.choose_type)
+        self.update_levels()
+
+    def update_levels(self):
+        with QSignalBlocker(self.level):
+            self.level.clear()
+            for z in self.layer.levels():
+                count = len(self.layer.groups.get(z, []))
+                self.level.addItem(f"{z:g} мм · {count} шт.", z)
+                if z == self.layer.z:
+                    self.level.setCurrentIndex(self.level.count()-1)
+
+    def change_level(self, index):
+        self.layer.z = self.level.itemData(index)
+        self.selected = self.pending = None
+        self.refresh_after_edit("Серым показаны пачки снизу.")
+
+    def choose_type(self, index):
+        if self.pending:
+            self.start_placement(False)
+
+    def start_placement(self, rotated):
+        self.pending = Piece(0, 0, rotated, self.types.currentIndex())
+        self.status.setText("Щёлкните в точке нижнего левого угла габаритов новой пачки.")
+
+    def duplicate(self):
+        piece = self.layer.placements[self.selected]
+        self.types.setCurrentIndex(piece.item)
+        self.start_placement(piece.rotated)
+
+    def context_bounds(self):
+        return (shape.bounds for shape in self.layer.context())
+
+    def draw_context(self, scene):
+        pen = QPen(QColor("#858d95"))
+        pen.setCosmetic(True)
+        for shape in self.layer.context():
+            scene.addPath(outline_path(shape), pen, QBrush(QColor("#cdd2d7")))
+
+    def fill_color(self, placement, selected):
+        color = QColor(mixed_color(placement.item))
+        return color.darker(125) if selected else color
+
+    def refresh_after_edit(self, message):
+        super().refresh_after_edit(message)
+        if hasattr(self, "level"):
+            self.update_levels()

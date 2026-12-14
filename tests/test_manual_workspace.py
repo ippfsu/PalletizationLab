@@ -297,3 +297,66 @@ def test_mixed_order_ui(monkeypatch):
     page.auto.setChecked(True)
     assert window.project.auto_quantity and not page.pallets
     window.close()
+
+
+def test_mixed_manual_selected_pallet(monkeypatch):
+    from gui.mixed_manual import MixedDialog
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.table.cellWidget(0, 3).setValue(65)
+    page.calculate()
+    wait_for_calculation(window)
+    page.selector.setValue(2)
+    wait_for_calculation(window)
+    first = list(page.pallets[0])
+
+    def edit(dialog):
+        dialog.selected = 0
+        dialog.rotate()
+        dialog.duplicate()
+        dialog.place(-150, -150)
+        assert "Выход" in dialog.status.text()
+        assert dialog.apply_button.isEnabled()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(MixedDialog, "exec", edit)
+    page.edit()
+    wait_for_calculation(window)
+    assert page.selector.value() == 2 and page.pallets[0] == first
+    assert len(page.pallets[1]) == 2
+    assert page.table.item(0, 6).text() == "Сверх заказа: 1"
+    monkeypatch.setattr(MixedDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected)
+    page.edit()
+    assert len(page.pallets[1]) == 2 and window.calculation is None
+    window.close()
+
+
+def test_manual_mixed_levels_and_drag():
+    from gui.mixed_manual import MixedDialog
+    from models.project import Project
+    from tests.test_mixed import item
+
+    app = QApplication.instance() or QApplication([])
+    project = Project(order=[item(200, 200, 120, 1), item(100, 100, 50, 2)])
+    dialog = MixedDialog(project, [])
+    dialog.show()
+    app.processEvents()
+    dialog.start_placement(False)
+    dialog.place(0, 0)
+    dialog.level.setCurrentIndex(1)
+    dialog.types.setCurrentIndex(1)
+    dialog.start_placement(False)
+    dialog.place(0, 0)
+    assert not dialog.layer.warnings()
+    dialog.finish_move(QPointF(300, 0))
+    assert "опора" in dialog.status.text()
+    lower, upper = dialog.layer.positions()
+    assert upper.z == lower.z + 120 and upper.item == 1
+    assert lower.x == 0 and upper.x == 300
+    dialog.remove()
+    assert dialog.layer.positions() == [lower]
+    dialog.close()

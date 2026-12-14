@@ -115,11 +115,12 @@ class ManualLayerDialog(QDialog):
         pen = QPen(QColor("#a27d50"))
         pen.setCosmetic(True)
         scene.addPath(outline_path(self.layer.pallet), pen, QBrush(QColor("#eedec9")))
+        self.draw_context(scene)
         for index, placement in enumerate(self.layer.placements):
             selected = index == self.selected
             preview = moving is not None and selected
             shown = moving if preview else placement
-            color = "#82b9ea" if selected else "#d2e3f2"
+            color = self.fill_color(shown, selected)
             pen = QPen(QColor("#36516d"))
             pen.setCosmetic(True)
             item = scene.addPath(outline_path(self.layer.profile(shown)), pen, QBrush(QColor(color)))
@@ -128,6 +129,12 @@ class ManualLayerDialog(QDialog):
         for button in (self.rotate_button, self.duplicate_button, self.remove_button):
             button.setEnabled(self.selected is not None)
         self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}")
+
+    def draw_context(self, scene):
+        pass
+
+    def fill_color(self, placement, selected):
+        return "#82b9ea" if selected else "#d2e3f2"
 
     def start_placement(self, rotated):
         self.pending = ManualPlacement(0, 0, rotated)
@@ -150,12 +157,16 @@ class ManualLayerDialog(QDialog):
                             y_mm=current.y_mm - delta.y())
         return self.snap(placement, self.selected)
 
+    def context_bounds(self):
+        return ()
+
     def snap(self, placement, skip=None):
         x0, y0, x1, y1 = self.layer.profile(placement).bounds
         width, height = x1 - x0, y1 - y0
         bounds = [self.layer.pallet.bounds, self.layer.envelope.bounds]
         bounds.extend(self.layer.profile(p).bounds for index, p in enumerate(self.layer.placements)
                       if index != skip)
+        bounds.extend(self.context_bounds())
         xs = [x for left, _, right, _ in bounds for x in (left, right, left - width, right - width)]
         ys = [y for _, bottom, _, top in bounds for y in (bottom, top, bottom - height, top - height)]
         tolerance = 5 / self.view.transform().m11()

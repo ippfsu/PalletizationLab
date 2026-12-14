@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
                                QAbstractItemView, QSplitter)
 from PySide6.QtCore import Qt
 
+from gui.mixed_manual import MixedDialog
 from models.project import OrderItem
 from optimization.mixed import pack
 from visualization.pallet_scene import mixed_color, mixed_scene
@@ -41,7 +42,12 @@ class MixedPage(QWidget):
         self.selector.valueChanged.connect(self.select)
         bar.addWidget(self.selector)
         self.info = QLabel()
-        layout.addWidget(self.info)
+        status = QHBoxLayout()
+        layout.addLayout(status)
+        edit = QPushButton("Ручная раскладка")
+        edit.clicked.connect(self.edit)
+        status.addWidget(edit)
+        status.addWidget(self.info, 1)
         split = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(split)
         self.table = QTableWidget(0, 7)
@@ -157,13 +163,39 @@ class MixedPage(QWidget):
             return
         project = deepcopy(self.window._collect_from_widgets())
 
+        self.run_layout(project, partial(pack, project))
+
+    def edit(self):
+        if not self.rows:
+            QMessageBox.information(self, "Заказ", "Добавьте хотя бы одну пачку.")
+            return
+        project = deepcopy(self.window._collect_from_widgets())
+        if self.pallets and project.pallet != self.snapshot.pallet:
+            QMessageBox.warning(self, "Заказ", "Параметры паллеты изменились. Пересчитайте заказ.")
+            return
+        number = self.selector.value() if self.pallets else 1
+        pallets = list(self.pallets) or [[]]
+        try:
+            dialog = MixedDialog(project, pallets[number-1], self)
+        except Exception as error:
+            QMessageBox.warning(self, "Ошибка чтения пачки", str(error))
+            return
+        if not dialog.exec():
+            return
+        pallets[number-1] = dialog.layer.positions()
+        if not pallets[number-1]:
+            pallets.pop(number-1)
+            number = max(1, min(number, len(pallets)))
+        self.run_layout(project, None, pallets, number)
+
+    def run_layout(self, project, calculate, edited=None, number=1):
         def prepare(result, *, control):
-            pallets, remaining = result
+            pallets = edited if edited is not None else result[0]
             counts = Counter()
             for pallet in pallets:
                 control.checkpoint()
                 counts.update(pos.item for pos in pallet)
-            scene = mixed_scene(project, pallets[0], control=control) if pallets else None
+            scene = mixed_scene(project, pallets[number-1], control=control) if pallets else None
             return scene, counts
 
         def done(result, reason, prepared):
@@ -172,20 +204,21 @@ class MixedPage(QWidget):
                 return
             self.reset_result()
             self.snapshot = project
-            self.pallets, remaining = result
+            self.pallets = edited if edited is not None else result[0]
             scene, counts = prepared
             with QSignalBlocker(self.selector):
                 self.selector.setMaximum(max(1, len(self.pallets)))
-                self.selector.setValue(1)
+                self.selector.setValue(number)
             self.selector.setEnabled(len(self.pallets) > 1)
             self.info.setText(f"Паллет {len(self.pallets)} · пачек {sum(counts.values())}   {reason}")
-            for i, qty in enumerate(remaining):
+            for i, row in enumerate(project.order):
+                qty = row.quantity - counts[i]
                 self.cell(i, 5, counts[i])
-                self.cell(i, 6, qty)
+                self.cell(i, 6, qty if qty >= 0 else f"Сверх заказа: {-qty}")
             if scene:
-                self.display(1, scene)
+                self.display(number, scene)
 
-        self.window.start_calculation("Смешанный заказ", partial(pack, project), done, prepare=prepare)
+        self.window.start_calculation("Смешанный заказ", calculate, done, prepare=prepare)
 
     def display(self, number, scene):
         self.view.show_pallet_scene(scene)

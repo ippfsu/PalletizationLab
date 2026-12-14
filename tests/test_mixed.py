@@ -114,3 +114,53 @@ def test_alternate_cut_saves_a_pallet():
     pallets, rest = pack(project, control=SearchControl())
     assert len(pallets) == 1 and rest == [0, 0]
     assert sum(p.rotated for p in pallets[0]) == 2
+
+
+def test_manual_mixed_dxf_hole_and_height(tmp_path):
+    from models.mixed_manual import MixedLayer, Piece
+
+    def rings(m):
+        for a, b in [(0, 200), (50, 150)]:
+            m.add_lwpolyline([(a, a), (b, a), (b, b), (a, b)], close=True)
+
+    row = item(200, 200, 150, 1)
+    row.bundle.mode = "dxf_bounds"
+    row.bundle.dxf_source = str(save_dxf(tmp_path, rings))
+    project = Project(pallet=PalletSettings(300, 300, 0, 160),
+                      order=[row, item(80, 80, 100, 2)])
+    layer = MixedLayer(project, [])
+    layer.placements.append(Piece(0, 0))
+    layer.z = 80
+    layer.placements.append(Piece(60, 60, item=1))
+    assert "Пересечение" not in layer.warnings()
+    assert "высота" in layer.warnings()
+    layer.placements.append(Piece(0, 0, item=1))
+    assert "Пересечение" in layer.warnings()
+
+
+def test_lower_edit_warns_about_unsupported_upper_piece():
+    from models.mixed_manual import MixedLayer, Piece
+
+    project = Project(pallet=PalletSettings(200, 100, 0, 130),
+                      order=[item(100, 100, 100, 2), item(200, 100, 30, 1)])
+    pallets, _ = pack(project, control=SearchControl())
+    layer = MixedLayer(project, pallets[0])
+    assert not layer.warnings()
+    layer.placements.clear()
+    assert "опора на высоте 100" in layer.warnings()
+    layer.placements.extend([Piece(0, 0), Piece(100, 0)])
+    assert not layer.warnings()
+
+
+def test_muted_palette_matches_scene():
+    from colorsys import rgb_to_hsv
+    from visualization.pallet_scene import mixed_color
+
+    colors = [mixed_color(i) for i in range(16)]
+    assert len(set(colors)) == len(colors)
+    for color in colors:
+        rgb = bytes.fromhex(color[1:])
+        assert rgb_to_hsv(*rgb)[1] < 0.4
+    project = Project(order=[item(100, 100, 100, 1)])
+    pallets, _ = pack(project, control=SearchControl())
+    assert mixed_scene(project, pallets[0], control=SearchControl()).batches[0].color == colors[0]

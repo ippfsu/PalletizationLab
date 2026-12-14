@@ -94,8 +94,12 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
 
 
 def mixed_color(index):
+    palette = ("#89a8bf", "#cca27d", "#93b29e", "#b39dbc",
+               "#c78983", "#81afb0", "#c5b77f", "#929ac0")
+    if index < len(palette):
+        return palette[index]
     from colorsys import hsv_to_rgb
-    rgb = hsv_to_rgb((0.55 + index * 0.618034) % 1, 0.62, 0.9)
+    rgb = hsv_to_rgb((0.55 + index * 0.618034) % 1, 0.28, 0.78)
     return "#" + "".join(f"{round(c*255):02x}" for c in rgb)
 
 
