@@ -54,3 +54,63 @@ def test_multiple_dxf_same_name(tmp_path):
     scene = mixed_scene(saved, pallets[0], control=SearchControl())
     assert len(scene.batches) == 2 and all(b.mesh for b in scene.batches)
     assert Project.from_dict({}).order == []
+
+
+def test_bridge_across_equal_tops():
+    project = Project(pallet=PalletSettings(200, 100, 10, 140),
+                      order=[item(100, 100, 100, 2), item(200, 100, 30, 1)])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    assert [(p.item, p.z) for p in pallets[0]] == [(0, 10), (0, 10), (1, 110)]
+
+
+def test_free_quantity_prefers_filled_volume():
+    project = Project(pallet=PalletSettings(200, 100, 0, 100), auto_quantity=True,
+                      order=[item(120, 100, 100, 1), item(100, 100, 100, 1)])
+    pallets, _ = pack(project, control=SearchControl())
+    assert [p.item for p in pallets[0]] == [1, 1]
+
+
+def test_decimal_grid_and_overhang():
+    project = Project(pallet=PalletSettings(300.1, 100, 0, 100, 0.1),
+                      order=[item(100.1, 100.2, 100, 3)])
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 1 and rest == [0]
+    assert max(p.x for p in pallets[0]) == 200.1
+
+
+def test_cancel_during_packing():
+    import pytest
+    from optimization.search_control import SearchStopped
+
+    control = SearchControl(on_progress=lambda *_: control.cancel())
+    with pytest.raises(SearchStopped):
+        pack(Project(order=[item(10, 10, 10, 10000)]), control=control)
+
+
+def test_support_keeps_gaps_and_steps():
+    from optimization.mixed import _surfaces
+
+    control = SearchControl()
+    for vertical in (False, True):
+        for tops in ([(0, 0, 99, 100), (100, 0, 100, 100)],
+                     [(0, 0, 100, 100), (100, 0, 100, 99)]):
+            assert sorted(_surfaces(tops, vertical, control)) == tops
+        tiles = [(x, y, 100, 100) for x in (0, 100) for y in (0, 100)]
+        assert _surfaces(tiles, vertical, control) == [(0, 0, 200, 200)]
+
+
+def test_large_mixed_order():
+    project = Project(pallet=PalletSettings(1200, 800, 0, 1600),
+                      order=[item(100, 100, 10, 12800), item(200, 100, 4, 1280)])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    assert len(pallets[0]) == 14080
+
+
+def test_alternate_cut_saves_a_pallet():
+    project = Project(pallet=PalletSettings(600, 500, 0, 100),
+                      order=[item(400, 200, 100, 1), item(500, 100, 100, 2)])
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 1 and rest == [0, 0]
+    assert sum(p.rotated for p in pallets[0]) == 2
