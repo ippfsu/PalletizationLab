@@ -91,6 +91,7 @@ class DefaultsDialog(QDialog):
         mode.addItem("Прямоугольная по размерам", "rectangular")
         mode.addItem("DXF по габаритам", "dxf_bounds")
         mode.addItem("DXF по контуру · один слой", "polygonal")
+        mode.addItem("DXF по контуру · несколько слоёв", "polygonal_stack")
         field("bundle.box_length_mm", "Длина коробки")
         field("bundle.box_width_mm", "Ширина коробки")
         field("bundle.single_box_height_mm", "Высота одной коробки")

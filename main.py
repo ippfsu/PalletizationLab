@@ -24,6 +24,7 @@ from gui.dxf_preview_dialog import DxfPreviewDialog
 from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
 from optimization.polygonal import optimize_polygonal
+from optimization.polygonal_stack import optimize_polygonal_stack
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
 from optimization.truck import LoadedPallet, optimize_truck, optimize_order_truck
 from visualization.pallet_scene import prepare_pallet_scene
@@ -174,7 +175,7 @@ class MainWindow(QMainWindow):
         self.project.bundle.dxf_source = self.dxf_path
         self.project.bundle.dxf_candidate_index = index
         self.pallet_page.set_dxf_geometry(self.dxf_path, candidate, index)
-        if self.pallet_page.bundle_mode.currentData() != "polygonal":
+        if self.pallet_page.bundle_mode.currentData() not in ("polygonal", "polygonal_stack"):
             self.pallet_page.bundle_mode.setCurrentIndex(1)
         self.invalidate_geometry_results()
         self.statusBar().showMessage(
@@ -262,7 +263,7 @@ class MainWindow(QMainWindow):
             return
         try:
             self.pallet_variant_mode = self.project.results.get("pallet_variant_mode", self.project.bundle.mode)
-            if self.pallet_variant_mode in ("dxf_bounds", "irregular", "polygonal"):
+            if self.pallet_variant_mode in ("dxf_bounds", "irregular", "polygonal", "polygonal_stack"):
                 if self.pallet_page.dxf_geometry is None:
                     return
                 if self.pallet_variant_mode == "irregular":
@@ -347,8 +348,12 @@ class MainWindow(QMainWindow):
 
     def show_pallet_values(self, values):
         table = self.pallet_page.results_table
+        for row in (9, 10):
+            table.setRowHidden(row, len(values) <= row or values[row] == "—")
         for row, value in enumerate(values):
             table.item(row, 1).setText(value)
+            table.item(row, 1).setToolTip(value)
+        table.resizeRowsToContents()
 
     def start_calculation(self, title, calculate, on_result, *, prepare=None, on_cancel=None):
         if self.calculation is not None:
@@ -415,7 +420,7 @@ class MainWindow(QMainWindow):
         self._collect_from_widgets()
         try:
             bundle_height = self.project.bundle.bundle_height_mm
-            use_dxf_bounds = self.project.bundle.mode in ("dxf_bounds", "irregular", "polygonal")
+            use_dxf_bounds = self.project.bundle.mode in ("dxf_bounds", "irregular", "polygonal", "polygonal_stack")
             if use_dxf_bounds:
                 if self.pallet_page.dxf_geometry is None:
                     raise ValueError("Сначала импортируйте DXF и выберите внешний контур.")
@@ -426,9 +431,13 @@ class MainWindow(QMainWindow):
                 bundle_length = self.project.bundle.box_length_mm
                 bundle_width = self.project.bundle.box_width_mm
 
-            polygonal = self.project.bundle.mode == "polygonal"
-            solver = (partial(optimize_polygonal, geometry=self.pallet_page.dxf_geometry)
-                      if polygonal else optimize_rectangular)
+            mode = self.project.bundle.mode
+            if mode in ("polygonal", "polygonal_stack"):
+                optimizer = optimize_polygonal_stack if mode == "polygonal_stack" else optimize_polygonal
+                solver = partial(optimizer, geometry=self.pallet_page.dxf_geometry)
+            else:
+                mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
+                solver = optimize_rectangular
             calculate = partial(
                 solver,
                 pallet_length_mm=self.project.pallet.length_mm,
@@ -447,7 +456,6 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Невозможно рассчитать укладку", str(exc))
             return
-        mode = "polygonal" if polygonal else ("dxf_bounds" if use_dxf_bounds else "rectangular")
         geometry = self.pallet_page.dxf_geometry if use_dxf_bounds else None
 
         def prepare(variants, *, control):
@@ -494,7 +502,7 @@ class MainWindow(QMainWindow):
         if self.calculation is not None or not 0 <= index < len(self.pallet_variants):
             return
         variant = self.pallet_variants[index]
-        geometry = self.pallet_page.dxf_geometry if self.pallet_variant_mode in ("dxf_bounds", "polygonal") else None
+        geometry = self.pallet_page.dxf_geometry if self.pallet_variant_mode in ("dxf_bounds", "polygonal", "polygonal_stack") else None
         previous = self.project.results.get("selected_pallet_variant", 0)
 
         def prepare(_result, *, control):
@@ -523,6 +531,9 @@ class MainWindow(QMainWindow):
             f"{metrics.overhang_area_mm2 / 1_000_000:.3f} м²",
             f"{variant.minimum_support_percent:.1f} %" + (" (один слой)" if variant.polygonal else " (A/B)" if variant.alternating_used else " (одинаковые слои)"),
         ]
+        if variant.pallet_support_percent is not None:
+            values[-1] = f"{variant.minimum_support_percent:.2f} % между слоями"
+            values.extend([f"{variant.pallet_support_percent:.2f} %", variant.stack_note])
         self.show_pallet_values(values)
         self.project.results["selected_pallet_variant"] = index
         self.truck_page.set_loaded_pallet(LoadedPallet(

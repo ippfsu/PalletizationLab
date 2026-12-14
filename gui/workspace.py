@@ -80,6 +80,7 @@ class PalletWorkspace(QWidget):
         self.bundle_mode.addItem("Прямоугольная по размерам", "rectangular")
         self.bundle_mode.addItem("DXF-контур, расчёт по габаритам", "dxf_bounds")
         self.bundle_mode.addItem("DXF по контуру · один слой", "polygonal")
+        self.bundle_mode.addItem("DXF по контуру · несколько слоёв", "polygonal_stack")
         self.box_length = number(400)
         self.box_width = number(300)
         self.single_height = number(10)
@@ -143,14 +144,16 @@ class PalletWorkspace(QWidget):
         vertical_splitter.addWidget(self.viewport)
         results = QGroupBox("Результаты расчёта")
         results_layout = QVBoxLayout(results)
-        self.results_table = QTableWidget(9, 2)
+        self.results_table = QTableWidget(11, 2)
         self.results_table.setHorizontalHeaderLabels(["Показатель", "Значение"])
         self.results_table.verticalHeader().setVisible(False)
         self.results_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.results_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        for row, label in enumerate(["Пачек на слое", "Количество слоёв", "Всего пачек", "Всего коробок", "Общая высота", "Заполнение площади", "Максимальный свес", "Площадь свеса", "Минимальная опора слоя"]):
+        for row, label in enumerate(["Пачек на слое", "Количество слоёв", "Всего пачек", "Всего коробок", "Общая высота", "Заполнение площади", "Максимальный свес", "Площадь свеса", "Минимальная опора слоя", "Опора на паллете", "Схема слоёв"]):
             self.results_table.setItem(row, 0, QTableWidgetItem(label))
             self.results_table.setItem(row, 1, QTableWidgetItem("—"))
+        self.results_table.hideRow(9)
+        self.results_table.hideRow(10)
         results_layout.addWidget(self.results_table)
         vertical_splitter.addWidget(results)
         vertical_splitter.setSizes([650, 200])
@@ -191,6 +194,9 @@ class PalletWorkspace(QWidget):
     def _update_mode(self):
         rectangular = self.bundle_mode.currentData() == "rectangular"
         polygonal = self.bundle_mode.currentData() == "polygonal"
+        stack = self.bundle_mode.currentData() == "polygonal_stack"
+        self.support.setToolTip("Опора между слоями в обоих направлениях. Минимум 50 %."
+                                if stack else "")
         self.alternate.setEnabled(not polygonal)
         self.support.setEnabled(not polygonal)
         self.box_length.setEnabled(rectangular)

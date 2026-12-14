@@ -56,6 +56,8 @@ class RectPackingVariant:
     minimum_support_percent: float = 100.0
     alternating_used: bool = False
     polygonal: bool = False
+    pallet_support_percent: float | None = None
+    stack_note: str = ""
 
     @property
     def bundles_per_layer(self) -> int:
@@ -363,7 +365,7 @@ def _half_turn_layer(items: list[RectPlacement]) -> list[RectPlacement]:
     y_sum = min(p.y_mm for p in items) + max(p.top for p in items)
     return [
         RectPlacement(x_sum - p.right, y_sum - p.top, p.length_mm, p.width_mm,
-                      p.rotated, not p.half_turned)
+                      p.rotated, not p.half_turned, p.flipped)
         for p in items
     ]
 

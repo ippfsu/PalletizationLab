@@ -482,3 +482,38 @@ def test_polygonal_workspace_and_file_menu(tmp_path, monkeypatch):
     assert window.pallet_variant_mode == page.bundle_mode.currentData() == "polygonal"
     assert window.pallet_variants[0].polygonal
     window.close()
+
+
+def test_multilayer_dxf_project(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.pallet_page
+    source = (Path(__file__).parent / "fixtures" / "l_shape.dxf").resolve()
+    window.dxf_path = str(source)
+    page.set_dxf_geometry(str(source), import_dxf(source).candidates[0])
+    page.pallet_length.setValue(165)
+    page.pallet_width.setValue(90)
+    page.base_height.setValue(144)
+    page.max_height.setValue(744)
+    page.single_height.setValue(10)
+    page.boxes_count.setValue(20)
+    page.max_overhang.setValue(0)
+    page.bundle_mode.setCurrentIndex(page.bundle_mode.findData("polygonal_stack"))
+    assert page.alternate.isEnabled() and page.support.isEnabled()
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    assert window.pallet_variants[0].total_bundles == 6
+    path = save_project(window.project, tmp_path / "stack", str(source))
+    window.project, _ = load_project(path)
+    window.dxf_path = window.project.bundle.dxf_source
+    window._load_into_widgets()
+    assert window._restore_dxf_geometry()
+    window.restore_pallet_results()
+    wait_for_calculation(window)
+    assert window.pallet_variant_mode == page.bundle_mode.currentData() == "polygonal_stack"
+    assert window.truck_page.loaded_pallet.height_mm == 744
+    assert page.results_table.item(3, 1).text() == "120"
+    assert not page.results_table.isRowHidden(10)
+    window.close()
