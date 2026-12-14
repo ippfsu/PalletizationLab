@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QBrush, QColor, QPen
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel
 
 from gui.manual_layer_dialog import ManualLayerDialog, outline_path
 from models.mixed_manual import MixedLayer, Piece
@@ -22,6 +22,14 @@ class MixedDialog(ManualLayerDialog):
         self.layout().insertLayout(0, bar)
         self.layout().insertWidget(1, QLabel(
             "Правки действуют до пересчёта, изменения заказа или закрытия проекта. В JSON они пока не сохраняются."))
+        self.repeat = QCheckBox("Повторить выбранный слой на всех уровнях и паллетах заказа")
+        self.repeat.setChecked(True)
+        self.repeat.setToolTip("Заменяет прежнюю раскладку. Позиции вне выбранного слоя останутся в остатке.")
+        self.layout().insertWidget(2, self.repeat)
+        self.repeat_note = QLabel()
+        self.repeat_note.setWordWrap(True)
+        self.layout().insertWidget(3, self.repeat_note)
+        self.repeat.toggled.connect(self.update_note)
         self.types = QComboBox()
         self.level = QComboBox()
         for i, row in enumerate(project.order):
@@ -37,7 +45,19 @@ class MixedDialog(ManualLayerDialog):
         self.types.currentIndexChanged.connect(self.choose_type)
         self.update_levels()
 
+    def update_note(self):
+        if not self.repeat.isChecked():
+            text = "Изменится только текущая паллета. Уровни редактируются независимо."
+        elif not self.layer.placements:
+            text = "Слой пуст. Для повтора выберите заполненный уровень или добавьте пачки."
+        else:
+            text = f"Слой на высоте {self.layer.z:g} мм заменит прежнюю схему начиная с настила."
+            if not self.layer.project.auto_quantity:
+                text += " Позиции вне слоя останутся в остатке. Количество ограничено заказом."
+        self.repeat_note.setText(text)
+
     def update_levels(self):
+        self.update_note()
         with QSignalBlocker(self.level):
             self.level.clear()
             for z in self.layer.levels():

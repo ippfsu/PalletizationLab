@@ -164,3 +164,22 @@ def test_muted_palette_matches_scene():
     project = Project(order=[item(100, 100, 100, 1)])
     pallets, _ = pack(project, control=SearchControl())
     assert mixed_scene(project, pallets[0], control=SearchControl()).batches[0].color == colors[0]
+
+
+def test_repeat_layer_mixed_heights_and_exact_quantities():
+    from models.mixed_manual import Piece
+    from optimization.mixed import repeat_layer
+
+    project = Project(pallet=PalletSettings(200, 100, 10, 310),
+                      order=[item(100, 100, 150, 3), item(50, 100, 100, 8),
+                             item(80, 80, 50, 2)])
+    template = [Piece(0, 0), Piece(100, 0, True, 1)]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0, 0, 2]
+    assert [len(p) for p in pallets] == [5, 4, 2]
+    assert [p.z for p in pallets[0] if p.item == 0] == [10, 160]
+    assert [p.z for p in pallets[0] if p.item == 1] == [10, 110, 210]
+    assert all(p.rotated and p.x == 100 for pallet in pallets for p in pallet if p.item == 1)
+    project.auto_quantity = True
+    auto, _ = repeat_layer(project, template, control=SearchControl())
+    assert auto == pallets[:1]

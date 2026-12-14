@@ -315,6 +315,7 @@ def test_mixed_manual_selected_pallet(monkeypatch):
     first = list(page.pallets[0])
 
     def edit(dialog):
+        dialog.repeat.setChecked(False)
         dialog.selected = 0
         dialog.rotate()
         dialog.duplicate()
@@ -360,3 +361,41 @@ def test_manual_mixed_levels_and_drag():
     dialog.remove()
     assert dialog.layer.positions() == [lower]
     dialog.close()
+
+
+def test_repeated_manual_order_feeds_truck(monkeypatch):
+    from gui.mixed_manual import MixedDialog
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.table.cellWidget(0, 3).setValue(17)
+
+    def edit(dialog):
+        dialog.show()
+        app.processEvents()
+        dialog.start_placement(False)
+        dialog.place(-150, 0)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(MixedDialog, "exec", edit)
+    page.edit()
+    wait_for_calculation(window)
+    truck = window.truck_page
+    assert ([len(p) for p in page.pallets], truck.calculate.isEnabled()) == ([8, 8, 1], True)
+    assert len({pos.z for pos in page.pallets[0]}) == 8
+    assert truck.loaded_pallet.length_mm == 1350
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert "Загружено паллет: 3" in truck.summary.text()
+    assert "Загружено коробок: 340" in truck.summary.text()
+    truck.height.setValue(400)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert "Загружено паллет: 1" in truck.summary.text()
+    assert "Загружено коробок: 20" in truck.summary.text()
+    page.table.cellWidget(0, 3).setValue(1)
+    assert not truck.calculate.isEnabled()
+    window.close()

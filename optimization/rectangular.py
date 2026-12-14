@@ -200,32 +200,37 @@ def _maxrects(pl: float, pw: float, bl: float, bw: float,
         _, _, x, y, w, h, rotated = best
         p = RectPlacement(x, y, w, h, rotated)
         placed.append(p)
-        new_free = []
-        for rx, ry, rw, rh in free:
-            if p.right <= rx or p.x_mm >= rx + rw or p.top <= ry or p.y_mm >= ry + rh:
-                new_free.append((rx, ry, rw, rh))
-                continue
-            if p.x_mm > rx:
-                new_free.append((rx, ry, p.x_mm - rx, rh))
-            if p.right < rx + rw:
-                new_free.append((p.right, ry, rx + rw - p.right, rh))
-            if p.y_mm > ry:
-                new_free.append((rx, ry, rw, p.y_mm - ry))
-            if p.top < ry + rh:
-                new_free.append((rx, p.top, rw, ry + rh - p.top))
-        cleaned = []
-        for r in new_free:
-            checkpoint()
-            if r[2] <= 1e-8 or r[3] <= 1e-8:
-                continue
-            if any(r != q and r[0] >= q[0] - 1e-8 and r[1] >= q[1] - 1e-8
-                   and r[0] + r[2] <= q[0] + q[2] + 1e-8
-                   and r[1] + r[3] <= q[1] + q[3] + 1e-8 for q in new_free):
-                continue
-            if r not in cleaned:
-                cleaned.append(r)
-        free = cleaned
+        free = _split_free(free, p, checkpoint)
     return placed
+
+
+def _split_free(free, p, checkpoint):
+    """Subtract a placed rectangle and prune contained free rectangles."""
+    new_free = []
+    for rx, ry, rw, rh in free:
+        if p.right <= rx or p.x_mm >= rx + rw or p.top <= ry or p.y_mm >= ry + rh:
+            new_free.append((rx, ry, rw, rh))
+            continue
+        if p.x_mm > rx:
+            new_free.append((rx, ry, p.x_mm - rx, rh))
+        if p.right < rx + rw:
+            new_free.append((p.right, ry, rx + rw - p.right, rh))
+        if p.y_mm > ry:
+            new_free.append((rx, ry, rw, p.y_mm - ry))
+        if p.top < ry + rh:
+            new_free.append((rx, p.top, rw, ry + rh - p.top))
+    cleaned = []
+    for r in new_free:
+        checkpoint()
+        if r[2] <= 1e-8 or r[3] <= 1e-8:
+            continue
+        if any(r != q and r[0] >= q[0] - 1e-8 and r[1] >= q[1] - 1e-8
+               and r[0] + r[2] <= q[0] + q[2] + 1e-8
+               and r[1] + r[3] <= q[1] + q[3] + 1e-8 for q in new_free):
+            continue
+        if r not in cleaned:
+            cleaned.append(r)
+    return cleaned
 
 
 def _row_pattern(pl: float, pw: float, item_x: float, item_y: float,

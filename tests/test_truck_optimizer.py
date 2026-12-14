@@ -69,3 +69,18 @@ def test_cancel_truck_keeps_best_completed_scheme():
     assert control.stop_reason == "Расчёт отменён."
     assert len(result.placements) == 3
     assert result.boxes == 30
+
+
+def test_distinct_footprints_and_heights():
+    from optimization.search_control import SearchControl
+    from optimization.truck import optimize_order_truck
+
+    loads = [LoadedPallet(800, 1200, 1700, 35), LoadedPallet(1200, 800, 2400, 70),
+             LoadedPallet(1300, 800, 900, 13)]
+    result = optimize_order_truck(length_mm=2500, width_mm=800, height_mm=2000,
+                                  loads=loads, control=SearchControl())
+    assert result.numbers == (1, 3)
+    assert result.remaining == 1 and result.boxes == 48
+    assert result.placements[0].rotated
+    assert result.placements[0].right <= result.placements[1].x_mm
+    assert result.fill_percent == 100

@@ -23,7 +23,7 @@ from gui.dxf_preview_dialog import DxfPreviewDialog
 from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
-from optimization.truck import LoadedPallet, optimize_truck
+from optimization.truck import LoadedPallet, optimize_truck, optimize_order_truck
 from visualization.pallet_scene import prepare_pallet_scene
 
 
@@ -516,8 +516,11 @@ class MainWindow(QMainWindow):
             return
         self.truck_page.write_project(self.project)
         truck = self.project.truck
-        calculate = partial(optimize_truck, length_mm=truck.length_mm, width_mm=truck.width_mm,
-                            height_mm=truck.height_mm, count=truck.pallet_count, pallet=pallet)
+        dimensions = dict(length_mm=truck.length_mm, width_mm=truck.width_mm, height_mm=truck.height_mm)
+        if self.truck_page.order_loads:
+            calculate = partial(optimize_order_truck, loads=self.truck_page.order_loads, **dimensions)
+        else:
+            calculate = partial(optimize_truck, count=truck.pallet_count, pallet=pallet, **dimensions)
         self.start_calculation("Загрузка автомобиля", calculate, self.show_calculated_truck)
 
     def show_calculated_truck(self, result, stop_reason):

@@ -174,3 +174,47 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control):
                     heappush(levels, z+h)
                     tops[z+h] = []
                 tops[z+h].append((x, y, a, b))
+
+
+def repeat_layer(project, template, *, control):
+    """Repeat each footprint from the deck, stacking at its own bundle height."""
+    p = project.pallet
+    remaining = [row.quantity for row in project.order]
+    heights = [row.bundle.bundle_height_mm for row in project.order]
+    if any(not isfinite(h) or h <= 0 for h in heights):
+        raise ValueError("Высота пачки должна быть положительной.")
+    auto = project.auto_quantity
+    pallets = []
+    total = sum(remaining)
+    placed = 0
+    while True:
+        active = list(template)
+        current = []
+        level = 0
+        while active:
+            following = []
+            for piece in active:
+                control.checkpoint()
+                i = piece.item
+                if not auto and remaining[i] <= 0:
+                    continue
+                h = heights[i]
+                z = p.base_height_mm + level*h
+                # Preserve a manually placed first layer even when it is too tall.
+                if level and z+h > p.max_total_height_mm + 1e-8:
+                    continue
+                current.append(Placement(i, piece.x_mm, piece.y_mm, round(z, 9), piece.rotated))
+                if not auto:
+                    remaining[i] -= 1
+                following.append(piece)
+                placed += 1
+                if placed % 256 == 0:
+                    control.progress(0 if auto else placed*100//total, f"Размещено пачек: {placed}")
+            active = following
+            level += 1
+        if not current:
+            break
+        pallets.append(current)
+        if auto:
+            break
+    return pallets, remaining

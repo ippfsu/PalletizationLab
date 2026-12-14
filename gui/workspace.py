@@ -258,6 +258,7 @@ class TruckWorkspace(QWidget):
         self.length = number(13600)
         self.width = number(2450)
         self.height = number(2700)
+        self.truck_form = form
         self.pallet_count = NoWheelSpinBox(); self.pallet_count.setRange(1, 1000); self.pallet_count.setValue(33)
         form.addRow("Длина", self.length); form.addRow("Ширина", self.width)
         form.addRow("Высота", self.height); form.addRow("Паллет к загрузке", self.pallet_count)
@@ -287,22 +288,38 @@ class TruckWorkspace(QWidget):
         self.set_loaded_pallet(None)
 
     def set_loaded_pallet(self, pallet):
+        self.mixed_source = False
+        self.order_loads = ()
+        self.truck_form.setRowVisible(self.pallet_count, True)
         self.loaded_pallet = pallet
         self.calculate.setEnabled(pallet is not None)
         if pallet is None:
-            self.source.setText("Рассчитайте или примените схему на вкладке «Паллетизация».")
+            self.source.setText("Рассчитайте или примените схему на вкладке «Паллетизация» или «Смешанный заказ».")
         else:
             self.source.setText(f"Выбранная паллета с грузом: {pallet.length_mm:.2f} × "
                                 f"{pallet.width_mm:.2f} × {pallet.height_mm:.2f} мм\n"
                                 f"Коробок на паллете: {pallet.boxes}")
         self.clear_result()
 
+    def set_mixed_loads(self, loads, auto):
+        self.set_loaded_pallet(loads[0])
+        self.mixed_source = True
+        if auto:
+            self.source.setText("Смешанный заказ · автоподбор" + "\n" + self.source.text())
+            return
+        self.order_loads = tuple(loads)
+        self.truck_form.setRowVisible(self.pallet_count, False)
+        self.source.setText(f"Смешанный заказ · паллет: {len(loads)}\n"
+                            f"Коробок: {sum(p.boxes for p in loads)}\n"
+                            f"Высота: {min(p.height_mm for p in loads):g}–"
+                            f"{max(p.height_mm for p in loads):g} мм")
+
     def clear_result(self):
         self.plan.draw(self.length.value(), self.width.value())
         self.summary.setText("Загрузка не рассчитана.")
 
     def show_layout(self, result):
-        self.plan.draw(self.length.value(), self.width.value(), result.placements)
+        self.plan.draw(self.length.value(), self.width.value(), result.placements, result.numbers)
         text = (f"Загружено паллет: {len(result.placements)} · Осталось: {result.remaining}\n"
                 f"Загружено коробок: {result.boxes}\n"
                 f"Занято на полу: {result.area_mm2 / 1_000_000:.2f} м² ({result.fill_percent:.1f} %)")

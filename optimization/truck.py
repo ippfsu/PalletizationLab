@@ -1,10 +1,10 @@
-"""Floor loading for one type of loaded pallet."""
+"""Floor loading for uniform pallets and mixed orders."""
 
 from dataclasses import dataclass
 from math import floor, isfinite
 
 from optimization.search_control import SearchControl, SearchStopped
-from optimization.rectangular import RectPlacement, _maxrects, _valid_nonoverlap, _within_overhang
+from optimization.rectangular import RectPlacement, _maxrects, _split_free, _valid_nonoverlap, _within_overhang
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class TruckLayout:
     area_mm2: float
     fill_percent: float
     notice: str = ""
+    numbers: tuple[int, ...] = ()
 
 
 def _fit(span, edge):
@@ -64,11 +65,11 @@ def _mixed_rows(length, width, pallet, limit, *, transpose):
 
 
 def optimize_truck(*, length_mm, width_mm, height_mm, count, pallet: LoadedPallet,
-                   control: SearchControl | None = None) -> TruckLayout:
+                   control: SearchControl | None = None, order_count=False) -> TruckLayout:
     sizes = (length_mm, width_mm, height_mm, pallet.length_mm, pallet.width_mm, pallet.height_mm)
     if any(not isfinite(value) or value <= 0 for value in sizes):
         raise ValueError("Размеры кузова и загруженной паллеты должны быть положительными.")
-    if not isinstance(count, int) or not 1 <= count <= 1000:
+    if not isinstance(count, int) or (count < 1 or (not order_count and count > 1000)):
         raise ValueError("Укажите от 1 до 1000 паллет.")
     if pallet.height_mm > height_mm + 1e-8:
         return TruckLayout((), count, 0, 0.0, 0.0, "Загруженная паллета выше кузова.")
@@ -106,3 +107,85 @@ def optimize_truck(*, length_mm, width_mm, height_mm, count, pallet: LoadedPalle
     notice = "" if best or control.stop_reason else "Паллета не помещается на полу кузова ни в одной ориентации."
     return TruckLayout(tuple(best), count - len(best), len(best) * pallet.boxes,
                        area, min(100.0, 100 * area / floor_area), notice)
+
+
+def mixed_load(project, placements, *, control):
+    """Envelope includes the deck and the actual overhang on each side."""
+    p = project.pallet
+    left = front = 0
+    right, back, top = p.length_mm, p.width_mm, p.base_height_mm
+    boxes = 0
+    for n, pos in enumerate(placements):
+        if n % 256 == 0:
+            control.checkpoint()
+        b = project.order[pos.item].bundle
+        a, c = b.box_length_mm, b.box_width_mm
+        if pos.rotated:
+            a, c = c, a
+        left, front = min(left, pos.x), min(front, pos.y)
+        right, back = max(right, pos.x+a), max(back, pos.y+c)
+        top = max(top, pos.z+b.bundle_height_mm)
+        boxes += b.boxes_per_bundle
+    return LoadedPallet(right-left, back-front, top, boxes)
+
+
+def optimize_order_truck(*, length_mm, width_mm, height_mm, loads, control):
+    """Load actual order pallets, including partly filled ones, at most once."""
+    if any(not isfinite(d) or d <= 0 for d in (length_mm, width_mm, height_mm)):
+        raise ValueError("Размеры кузова должны быть положительными.")
+    eligible = []
+    for number, load in enumerate(loads, 1):
+        control.checkpoint()
+        if load.height_mm <= height_mm + 1e-8:
+            eligible.append((number, load))
+    excluded = len(loads)-len(eligible)
+    notice = f"Выше кузова: {excluded}." if excluded else ""
+    if not eligible:
+        return TruckLayout((), len(loads), 0, 0, 0, notice)
+
+    best = []
+    first = eligible[0][1]
+    if all((p.length_mm, p.width_mm) == (first.length_mm, first.width_mm) for _, p in eligible):
+        capacity = _fit(length_mm*width_mm, first.length_mm*first.width_mm)
+        count = min(len(eligible), max(1, capacity))
+        result = optimize_truck(length_mm=length_mm, width_mm=width_mm, height_mm=height_mm,
+                                count=count, pallet=first, control=control, order_count=True)
+        best = list(zip(result.placements, eligible))
+    else:
+        # Try both small and large footprints first, keeping the best complete pass.
+        try:
+            for reverse in (False, True):
+                free = [(0, 0, length_mm, width_mm)]
+                plan = []
+                for entry in sorted(eligible, key=lambda e: e[1].length_mm*e[1].width_mm,
+                                    reverse=reverse):
+                    control.checkpoint()
+                    if not free:
+                        break
+                    load = entry[1]
+                    a, b = load.length_mm, load.width_mm
+                    options = ((min(w-dx, h-dy), max(w-dx, h-dy), y, x, dx, dy, rotated)
+                               for x, y, w, h in free
+                               for dx, dy, rotated in ((a, b, False), (b, a, True))
+                               if dx <= w + 1e-9 and dy <= h + 1e-9)
+                    choice = min(options, default=None)
+                    if choice is None:
+                        continue
+                    _, _, y, x, dx, dy, rotated = choice
+                    rect = RectPlacement(x, y, dx, dy, rotated)
+                    plan.append((rect, entry))
+                    if len(plan) > len(best):
+                        best = plan
+                    free = _split_free(free, rect, control.checkpoint)
+                if len(best) == len(eligible):
+                    break
+        except SearchStopped:
+            if control.cancelled:
+                raise
+    if not best and not control.stop_reason:
+        notice += " Паллета не помещается на полу кузова."
+    area = sum(r.length_mm*r.width_mm for r, _ in best)
+    return TruckLayout(tuple(r for r, _ in best), len(loads)-len(best),
+                       sum(p.boxes for _, (_, p) in best), area,
+                       min(100, 100*area/(length_mm*width_mm)), notice,
+                       tuple(n for _, (n, _) in best))

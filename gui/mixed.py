@@ -12,7 +12,8 @@ from PySide6.QtCore import Qt
 
 from gui.mixed_manual import MixedDialog
 from models.project import OrderItem
-from optimization.mixed import pack
+from optimization.mixed import pack, repeat_layer
+from optimization.truck import mixed_load
 from visualization.pallet_scene import mixed_color, mixed_scene
 from visualization.viewport import Viewport
 
@@ -148,6 +149,8 @@ class MixedPage(QWidget):
         self.reset_result()
 
     def reset_result(self):
+        if self.window.truck_page.mixed_source:
+            self.window.truck_page.set_loaded_pallet(None)
         self.pallets = []
         self.selector.setEnabled(False)
         self.info.setText("Расчёт по габаритам с полной опорой, без чередования A/B.")
@@ -182,6 +185,10 @@ class MixedPage(QWidget):
             return
         if not dialog.exec():
             return
+        if dialog.repeat.isChecked() and dialog.layer.placements:
+            template = tuple(dialog.layer.placements)
+            self.run_layout(project, partial(repeat_layer, project, template))
+            return
         pallets[number-1] = dialog.layer.positions()
         if not pallets[number-1]:
             pallets.pop(number-1)
@@ -192,11 +199,13 @@ class MixedPage(QWidget):
         def prepare(result, *, control):
             pallets = edited if edited is not None else result[0]
             counts = Counter()
+            loads = []
             for pallet in pallets:
                 control.checkpoint()
+                loads.append(mixed_load(project, pallet, control=control))
                 counts.update(pos.item for pos in pallet)
             scene = mixed_scene(project, pallets[number-1], control=control) if pallets else None
-            return scene, counts
+            return scene, counts, loads
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -205,7 +214,7 @@ class MixedPage(QWidget):
             self.reset_result()
             self.snapshot = project
             self.pallets = edited if edited is not None else result[0]
-            scene, counts = prepared
+            scene, counts, loads = prepared
             with QSignalBlocker(self.selector):
                 self.selector.setMaximum(max(1, len(self.pallets)))
                 self.selector.setValue(number)
@@ -217,6 +226,7 @@ class MixedPage(QWidget):
                 self.cell(i, 6, qty if qty >= 0 else f"Сверх заказа: {-qty}")
             if scene:
                 self.display(number, scene)
+                self.window.truck_page.set_mixed_loads(loads, project.auto_quantity)
 
         self.window.start_calculation("Смешанный заказ", calculate, done, prepare=prepare)
 
