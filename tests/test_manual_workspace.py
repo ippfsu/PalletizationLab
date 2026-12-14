@@ -413,8 +413,10 @@ def test_kit_controls_invalidate_truck_and_show_remainder(monkeypatch):
     page.table.cellWidget(0, 3).setValue(65)
     page.calculate()
     wait_for_calculation(window)
-    assert not page.pallets and "№3" in page.info.text()
-    assert not window.truck_page.calculate.isEnabled()
+    assert page.table.cellWidget(0, 8).text() == "Макс"
+    assert [len(pallet) for pallet in page.pallets] == [64, 2]
+    assert page.table.item(0, 6).text() == "0"
+    assert window.truck_page.calculate.isEnabled()
     page.table.cellWidget(0, 8).setValue(1)
     page.calculate()
     wait_for_calculation(window)

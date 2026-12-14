@@ -27,7 +27,7 @@ class MixedPage(QWidget):
         layout.addWidget(QLabel("Задайте паллету и пачку на вкладке «Паллетизация», затем добавьте пачку в заказ. "
                                 "Для изменения размеров замените строку текущей пачкой."))
         tip = QLabel("Для совместной укладки задайте строкам одинаковый номер комплекта. "
-                     "«Все» связывает весь объём строки. Для повторяемых комплектов укажите пачки на комплект.")
+                     "«Макс» заполняет паллеты по очереди. Для точной пропорции укажите числа во всех строках комплекта.")
         tip.setWordWrap(True)
         layout.addWidget(tip)
         bar = QHBoxLayout()
@@ -156,8 +156,8 @@ class MixedPage(QWidget):
                 kit.setValue(row.kit)
                 units = QSpinBox()
                 units.setRange(0, 1000000)
-                units.setSpecialValueText("1 (авто)" if self.auto.isChecked() else "Все")
-                units.setToolTip("0 — весь объём строки в точном заказе, одна пачка в автоподборе.")
+                units.setSpecialValueText("Макс")
+                units.setToolTip("0 — Макс. Если в комплекте задана числовая пропорция, Макс считается одной пачкой.")
                 units.setValue(row.per_kit)
                 units.setEnabled(bool(row.kit))
                 kit.valueChanged.connect(partial(self.change_kit, row, units))
@@ -253,8 +253,9 @@ class MixedPage(QWidget):
                 else:
                     left = {i: max(0, project.order[i].quantity-counts[i]) for i in group}
                     if any(left.values()):
-                        reason = ("нет полного набора" if any(left[i] < n for i, n in group.items())
-                                  else "комплект не размещён целиком")
+                        reason = "не удалось разместить вместе"
+                        if any(group.values()) and any(left[i] < n for i, n in group.items()):
+                            reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
             return scene, counts, loads, messages
 

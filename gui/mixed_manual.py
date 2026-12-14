@@ -27,7 +27,7 @@ class MixedDialog(ManualLayerDialog):
             "Правки действуют до пересчёта, изменения заказа или закрытия проекта. В JSON они пока не сохраняются."))
         self.repeat = QCheckBox("Повторить выбранный слой на всех уровнях и паллетах заказа")
         self.repeat.setChecked(True)
-        self.repeat.setToolTip("Заменяет прежнюю раскладку. Позиции вне выбранного слоя останутся в остатке.")
+        self.repeat.setToolTip("Заменяет прежнюю раскладку. Программа автоматически уложит остальные позиции.")
         self.layout().insertWidget(2, self.repeat)
         self.repeat_note = QLabel()
         self.repeat_note.setWordWrap(True)
@@ -57,16 +57,11 @@ class MixedDialog(ManualLayerDialog):
             text = "Слой пуст. Для повтора выберите заполненный уровень или добавьте пачки."
         else:
             text = f"Слой на высоте {self.layer.z:g} мм заменит прежнюю схему начиная с настила."
-            if not self.layer.project.auto_quantity:
-                text += " Позиции вне слоя останутся в остатке. Количество ограничено заказом."
+            text += " Остальные позиции будут уложены автоматически."
         groups = requirements(self.layer.project)
-        if groups:
-            if self.repeat.isChecked() and self.layer.placements:
-                present = {piece.item for piece in self.layer.placements}
-                missing = [k for k, g in groups.items() if present.intersection(g) and not present.issuperset(g)]
-            else:
-                counts = Counter(piece.item for group in self.layer.groups.values() for piece in group)
-                missing = list(incomplete(groups, counts))
+        if groups and not (self.repeat.isChecked() and self.layer.placements):
+            counts = Counter(piece.item for group in self.layer.groups.values() for piece in group)
+            missing = list(incomplete(groups, counts))
             if missing:
                 text += " Неполные комплекты: " + ", ".join(f"№{k}" for k in missing)
         self.repeat_note.setText(text)

@@ -175,8 +175,9 @@ def test_repeat_layer_mixed_heights_and_exact_quantities():
                              item(80, 80, 50, 2)])
     template = [Piece(0, 0), Piece(100, 0, True, 1)]
     pallets, rest = repeat_layer(project, template, control=SearchControl())
-    assert rest == [0, 0, 2]
-    assert [len(p) for p in pallets] == [5, 4, 2]
+    assert rest == [0, 0, 0]
+    assert [len(p) for p in pallets] == [5, 6, 2]
+    assert [p.z for p in pallets[1] if p.item == 2] == [160, 210]
     assert [p.z for p in pallets[0] if p.item == 0] == [10, 160]
     assert [p.z for p in pallets[0] if p.item == 1] == [10, 110, 210]
     assert all(p.rotated and p.x == 100 for pallet in pallets for p in pallet if p.item == 1)

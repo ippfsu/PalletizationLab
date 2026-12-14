@@ -32,7 +32,7 @@ def test_keep_whole_order_together_before_loose_boxes():
 
 
 def test_reject_incomplete_order_and_pack_other_groups():
-    p = order(linked(100, 2), linked(200, 1), linked(100, 1, 2), linked(100, 1, 2),
+    p = order(linked(100, 2, unit=2), linked(200, 1, unit=1), linked(100, 1, 2), linked(100, 1, 2),
               item(100, 100, 100, 1))
     pallets, rest = pack(p, control=SearchControl())
     assert rest == [2, 1, 0, 0, 0]
@@ -64,8 +64,10 @@ def test_repeat_two_to_one_without_orphans(manual, auto):
 
 
 def test_manual_missing_member_and_explicit_warning():
-    p = order(linked(100, 1), linked(100, 1))
-    assert repeat_layer(p, [Piece(0, 0)], control=SearchControl()) == ([], [1, 1])
+    p = order(linked(100, 1, unit=1), linked(100, 1, unit=1))
+    pallets, rest = repeat_layer(p, [Piece(0, 0)], control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    assert [pos.item for pos in pallets[0]] == [0, 1]
     assert list(incomplete(requirements(p), Counter({0: 1}))) == [1]
 
 
@@ -97,3 +99,54 @@ def test_cancel_kit_search():
     control.cancel()
     with pytest.raises(SearchStopped):
         pack(order(linked(100, 1), linked(200, 1)), control=control)
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_max_rolls_over_at_height_with_unequal_quantities(manual):
+    p = order(linked(100, 8), linked(100, 7), length=200, height=300)
+    if manual:
+        pallets, rest = repeat_layer(p, [Piece(0, 0), Piece(100, 0, item=1)], control=SearchControl())
+    else:
+        pallets, rest = pack(p, control=SearchControl())
+    assert rest == [0, 0]
+    assert [len(pallet) for pallet in pallets] == [6, 6, 3]
+    assert all({pos.item for pos in pallet} == {0, 1} for pallet in pallets)
+    assert max(pos.z for pallet in pallets for pos in pallet) == 200
+
+
+def test_max_fills_extra_space_before_starting_next_pallet():
+    p = order(linked(100, 6), linked(100, 1), length=300, height=200)
+    pallets, rest = pack(p, control=SearchControl())
+    assert rest == [0, 0]
+    assert [len(pallet) for pallet in pallets] == [6, 1]
+    assert Counter(pos.item for pos in pallets[0]) == {0: 5, 1: 1}
+
+
+def test_missing_dxf_uses_free_deck_then_next_pallet(tmp_path):
+    p = order(linked(100, 2, 0), linked(100, 5, 0), length=200, height=200)
+    b = p.order[1].bundle
+    b.mode = "dxf_bounds"
+    b.dxf_source = str(save_dxf(tmp_path, lambda m: m.add_lwpolyline(
+        [(0, 0), (100, 0), (100, 100), (0, 100)], close=True)))
+    pallets, rest = repeat_layer(p, [Piece(100, 0, True)], control=SearchControl())
+    assert rest == [0, 0] and [len(pallet) for pallet in pallets] == [4, 3]
+    assert all(pos.x == (100 if pos.item == 0 else 0) for pos in pallets[0])
+    assert all(pos.item == 1 for pos in pallets[1])
+    scene = mixed_scene(p, pallets[0], control=SearchControl())
+    assert len(scene.batches) == 2 and scene.batches[1].mesh
+
+
+def test_missing_type_auto_quantity_on_partial_manual_pallet():
+    p = order(linked(100, 1), linked(100, 1), length=200, height=300)
+    p.auto_quantity = True
+    pallets, _ = repeat_layer(p, [Piece(0, 0)], control=SearchControl())
+    assert len(pallets) == 1
+    assert Counter(pos.item for pos in pallets[0]) == {0: 3, 1: 3}
+
+
+def test_max_keeps_room_for_missing_member_on_top():
+    p = order(linked(100, 7), linked(100, 1), length=100, height=400)
+    pallets, rest = repeat_layer(p, [Piece(0, 0)], control=SearchControl())
+    assert rest == [0, 0]
+    assert [len(pallet) for pallet in pallets] == [4, 4]
+    assert pallets[0][-1].item == 1 and pallets[0][-1].z == 300
