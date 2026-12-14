@@ -1,5 +1,5 @@
 """Bottom-up guillotine packing of rectangular bundle envelopes."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from heapq import heapify, heappop, heappush
 from math import isfinite
@@ -50,6 +50,26 @@ def _surfaces(rectangles, vertical, control):
     if sum(a*b for _, _, a, b in rectangles) != area:
         raise ValueError("Ошибка расчёта площади опоры")
     return rectangles
+
+
+def _aligned_surfaces(spaces, transpose, control):
+    """Split at shared coordinates before joining across partial edges."""
+    if len(spaces) < 2:
+        return spaces
+    # Limit fragmentation on irregular orders and keep the original strategies.
+    if transpose:
+        spaces = [(y, x, b, a) for x, y, a, b in spaces]
+    cuts = sorted({edge for rect in spaces for edge in
+                   (rect[0], rect[0]+rect[2])})
+    if len(cuts)*len(spaces) > 16000:
+        return [(y, x, b, a) for x, y, a, b in spaces] if transpose else spaces
+    split = []
+    for x, y, a, b in spaces:
+        control.checkpoint()
+        edges = [c for c in cuts if x <= c <= x+a]
+        split.extend((start, y, end-start, b) for start, end in zip(edges, edges[1:]))
+    joined = _surfaces(split, True, control)
+    return [(y, x, b, a) for x, y, a, b in joined] if transpose else joined
 
 
 def pack(project, *, control, template=()):
@@ -133,6 +153,62 @@ def pack(project, *, control, template=()):
     return best[1]
 
 
+def _center_kit_load(project, items, control):
+    """Move a separate upper group only within a fully covered rectangular deck."""
+    from shapely import box, union_all
+
+    pallet = project.pallet
+    base, upper = [], []
+    sizes = {}
+    for i, pos in enumerate(items):
+        control.checkpoint()
+        row = project.order[pos.item]
+        b = row.bundle
+        sizes[i] = ((b.box_width_mm, b.box_length_mm) if pos.rotated
+                    else (b.box_length_mm, b.box_width_mm))
+        (base if row.kit else upper).append(i)
+
+    def bounds(indices):
+        return (min(items[i].x for i in indices), min(items[i].y for i in indices),
+                max(items[i].x + sizes[i][0] for i in indices),
+                max(items[i].y + sizes[i][1] for i in indices))
+
+    if base and upper:
+        z = min(items[i].z for i in upper)
+        tops = {i: items[i].z + project.order[items[i].item].bundle.bundle_height_mm
+                for i in base}
+        if abs(max(tops.values()) - z) < 1e-8:
+            deck = union_all([box(items[i].x, items[i].y, items[i].x + sizes[i][0],
+                                  items[i].y + sizes[i][1]) for i, top in tops.items()
+                              if abs(top-z) < 1e-8]).buffer(1e-8, join_style="mitre")
+            x, y, right, back = bounds(upper)
+            if deck.covers(box(x, y, right, back)):
+                a, b, c, d = bounds(base)
+                dx, dy = (a+c-x-right)/2, (b+d-y-back)/2
+                # A supported rectangle can stop at the centre or a deck edge.
+                offsets = [0.0, 0.0]
+                for axis, delta in enumerate((dx, dy)):
+                    start, end = (y, back) if axis else (x, right)
+                    shifts = {delta}
+                    for i, top in tops.items():
+                        if abs(top-z) < 1e-8:
+                            edge = items[i].y if axis else items[i].x
+                            shifts.update((edge-start, edge+sizes[i][axis]-end))
+                    for shift in sorted(shifts, key=lambda step: abs(step-delta)):
+                        control.checkpoint()
+                        if not min(0, delta) <= shift <= max(0, delta):
+                            continue
+                        u, v = (offsets[0], shift) if axis else (shift, 0)
+                        if deck.covers(box(x+u, y+v, right+u, back+v)):
+                            offsets[axis] = shift
+                            break
+                for i in upper:
+                    items[i] = replace(items[i], x=items[i].x+offsets[0], y=items[i].y+offsets[1])
+    x, y, right, back = bounds(range(len(items)))
+    dx, dy = (pallet.length_mm-x-right)/2, (pallet.width_mm-y-back)/2
+    return [replace(pos, x=pos.x+dx, y=pos.y+dy) for pos in items]
+
+
 def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template):
     """Commit a pallet only after a trial has placed every reserved kit member."""
     auto = project.auto_quantity
@@ -153,7 +229,10 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
     def trial(reserved, extras=()):
         best = None
         best_volume = -1
-        for strategy in ("volume", "grid", "height", "original", "area"):
+        strategies = ("volume", "grid", "height", "original", "area")
+        if extras and not template and any(reserved):
+            strategies += ("bridge", "bridge_grid", "bridge_y", "bridge_grid_y")
+        for strategy in strategies:
             pending = reserved.copy()
             needed = reserved.copy()
             for i in extras:
@@ -218,6 +297,8 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 current = trial(reserved, loose) or current
             if not current:
                 break
+            if not template:
+                current = _center_kit_load(project, current, control)
             pallets.append(current)
             if auto:
                 break
@@ -242,7 +323,7 @@ def _choose(choices, remaining, auto, length, width, height, strategy, reserved=
         count = (length//a) * (width//b)
         volume = a*b*h
         priority = volume
-        if strategy == "grid":
+        if strategy in ("grid", "bridge_grid", "bridge_grid_y"):
             capacity = count * (height//h)
             priority = volume * (capacity if auto else min(capacity, remaining[i]))
         elif strategy == "height":
@@ -269,6 +350,8 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
         vertical = strategy in ("grid", "height")
         if strategy != "original":
             spaces = _surfaces(spaces, vertical, control)
+        if strategy.startswith("bridge") and not any(priority or ()):
+            spaces = _aligned_surfaces(spaces, strategy.endswith("_y"), control)
         heapify(spaces)
         while spaces:
             control.checkpoint()

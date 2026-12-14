@@ -165,3 +165,31 @@ def test_max_three_members_unequal_stock():
     assert rest == [4, 3, 0]
     assert len(pallets) == 3
     assert all(Counter(t.item for t in pallet) == {0: 1, 1: 1, 2: 1} for pallet in pallets)
+
+
+def test_partial_edge_deck_for_loose_bundles():
+    rows = [item(480, 320, 100, 20), item(610, 480, 100, 40),
+            item(402.9998, 548.9994, 100, 30), item(266, 503.9997, 100, 30)]
+    rows[2].kit = rows[3].kit = 1
+    project = Project(pallet=PalletSettings(1200, 800, 144, 1344), order=rows)
+    pallets, remaining = pack(project, control=SearchControl())
+    assert len(pallets) == 4 and not any(remaining)
+    for pallet in pallets:
+        counts = Counter(p.item for p in pallet)
+        assert counts[2] == counts[3]
+    second = pallets[1]
+    assert Counter(p.item for p in second) == {1: 18, 2: 6, 3: 6}
+    for z in range(444, 1344, 100):
+        level = sorted((p for p in second if p.z == z), key=lambda p: p.x)
+        assert len(level) == 2 and all(p.rotated for p in level)
+        assert [p.x for p in level] == pytest.approx([99, 579], abs=0.001)
+        assert all(p.y == pytest.approx(95) for p in level)
+
+
+def test_partial_join_does_not_span_a_gap():
+    from optimization.mixed import _aligned_surfaces
+    tops = [(0, 0, 110, 40), (0, 40, 100, 26), (0, 67, 110, 10)]
+    result = _aligned_surfaces(tops, False, SearchControl())
+    assert (0, 0, 100, 66) in result
+    assert sum(a*b for _, _, a, b in result) == 8100
+    assert all(y+b <= 66 or y >= 67 for _, y, a, b in result)
