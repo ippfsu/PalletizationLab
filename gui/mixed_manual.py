@@ -1,10 +1,13 @@
 """Top view of the selected elevation of a mixed pallet."""
 
+from collections import Counter
+
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QBrush, QColor, QPen
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel
 
 from gui.manual_layer_dialog import ManualLayerDialog, outline_path
+from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, Piece
 from visualization.pallet_scene import mixed_color
 
@@ -36,6 +39,8 @@ class MixedDialog(ManualLayerDialog):
             b = row.bundle
             self.types.addItem(f"{i+1}. {row.name} · {b.box_length_mm:g} × "
                                f"{b.box_width_mm:g} × {b.bundle_height_mm:g} мм")
+            if row.kit:
+                self.types.setItemText(i, self.types.itemText(i) + f" · комплект №{row.kit}")
             self.types.setItemData(i, QColor(mixed_color(i)), Qt.ItemDataRole.BackgroundRole)
         bar.addWidget(QLabel("Тип пачки"))
         bar.addWidget(self.types, 1)
@@ -54,6 +59,16 @@ class MixedDialog(ManualLayerDialog):
             text = f"Слой на высоте {self.layer.z:g} мм заменит прежнюю схему начиная с настила."
             if not self.layer.project.auto_quantity:
                 text += " Позиции вне слоя останутся в остатке. Количество ограничено заказом."
+        groups = requirements(self.layer.project)
+        if groups:
+            if self.repeat.isChecked() and self.layer.placements:
+                present = {piece.item for piece in self.layer.placements}
+                missing = [k for k, g in groups.items() if present.intersection(g) and not present.issuperset(g)]
+            else:
+                counts = Counter(piece.item for group in self.layer.groups.values() for piece in group)
+                missing = list(incomplete(groups, counts))
+            if missing:
+                text += " Неполные комплекты: " + ", ".join(f"№{k}" for k in missing)
         self.repeat_note.setText(text)
 
     def update_levels(self):

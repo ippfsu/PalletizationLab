@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
 from PySide6.QtCore import Qt
 
 from gui.mixed_manual import MixedDialog
+from models.kits import incomplete, requirements
 from models.project import OrderItem
 from optimization.mixed import pack, repeat_layer
 from optimization.truck import mixed_load
@@ -25,6 +26,10 @@ class MixedPage(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Задайте паллету и пачку на вкладке «Паллетизация», затем добавьте пачку в заказ. "
                                 "Для изменения размеров замените строку текущей пачкой."))
+        tip = QLabel("Для совместной укладки задайте строкам одинаковый номер комплекта. "
+                     "«Все» связывает весь объём строки. Для повторяемых комплектов укажите пачки на комплект.")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
         bar = QHBoxLayout()
         layout.addLayout(bar)
         for label, fn in [("Добавить пачку", self.add), ("Заменить", lambda: self.add(True)),
@@ -51,9 +56,14 @@ class MixedPage(QWidget):
         status.addWidget(self.info, 1)
         split = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(split)
-        self.table = QTableWidget(0, 7)
+        self.info.setWordWrap(True)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ, пачек",
-                                              "На паллете", "Всего уложено", "Остаток"])
+                                              "На паллете", "Всего уложено", "Остаток",
+                                              "Комплект №", "Пачек в комплекте"])
+        header = self.table.horizontalHeader()
+        header.moveSection(7, 4)
+        header.moveSection(8, 5)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.itemChanged.connect(self.rename)
@@ -139,9 +149,33 @@ class MixedPage(QWidget):
                 qty.setValue(row.quantity)
                 qty.valueChanged.connect(partial(self.change_quantity, row))
                 self.table.setCellWidget(i, 3, qty)
+                kit = QSpinBox()
+                kit.setRange(0, 1000000)
+                kit.setSpecialValueText("Нет")
+                kit.setToolTip("Одинаковые номера связывают позиции. 0 — без связи.")
+                kit.setValue(row.kit)
+                units = QSpinBox()
+                units.setRange(0, 1000000)
+                units.setSpecialValueText("1 (авто)" if self.auto.isChecked() else "Все")
+                units.setToolTip("0 — весь объём строки в точном заказе, одна пачка в автоподборе.")
+                units.setValue(row.per_kit)
+                units.setEnabled(bool(row.kit))
+                kit.valueChanged.connect(partial(self.change_kit, row, units))
+                units.valueChanged.connect(partial(self.change_units, row))
+                self.table.setCellWidget(i, 7, kit)
+                self.table.setCellWidget(i, 8, units)
             self.table.setColumnHidden(3, self.auto.isChecked())
             self.table.setColumnHidden(6, self.auto.isChecked())
             self.table.resizeColumnsToContents()
+        self.reset_result()
+
+    def change_kit(self, row, units, value):
+        row.kit = value
+        units.setEnabled(bool(value))
+        self.reset_result()
+
+    def change_units(self, row, value):
+        row.per_kit = value
         self.reset_result()
 
     def change_quantity(self, row, value):
@@ -200,12 +234,29 @@ class MixedPage(QWidget):
             pallets = edited if edited is not None else result[0]
             counts = Counter()
             loads = []
+            groups = requirements(project)
+            broken = set()
             for pallet in pallets:
                 control.checkpoint()
                 loads.append(mixed_load(project, pallet, control=control))
-                counts.update(pos.item for pos in pallet)
+                per_pallet = Counter(pos.item for pos in pallet)
+                broken.update(incomplete(groups, per_pallet))
+                counts.update(per_pallet)
             scene = mixed_scene(project, pallets[number-1], control=control) if pallets else None
-            return scene, counts, loads
+            messages = []
+            for key, group in groups.items():
+                if key in broken:
+                    messages.append(f"№{key} неполный на паллете")
+                elif project.auto_quantity:
+                    if not any(counts[i] for i in group):
+                        messages.append(f"№{key} не размещён")
+                else:
+                    left = {i: max(0, project.order[i].quantity-counts[i]) for i in group}
+                    if any(left.values()):
+                        reason = ("нет полного набора" if any(left[i] < n for i, n in group.items())
+                                  else "комплект не размещён целиком")
+                        messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
+            return scene, counts, loads, messages
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -214,12 +265,14 @@ class MixedPage(QWidget):
             self.reset_result()
             self.snapshot = project
             self.pallets = edited if edited is not None else result[0]
-            scene, counts, loads = prepared
+            scene, counts, loads, messages = prepared
             with QSignalBlocker(self.selector):
                 self.selector.setMaximum(max(1, len(self.pallets)))
                 self.selector.setValue(number)
             self.selector.setEnabled(len(self.pallets) > 1)
             self.info.setText(f"Паллет {len(self.pallets)} · пачек {sum(counts.values())}   {reason}")
+            if messages:
+                self.info.setText(self.info.text() + "  Комплекты: " + ", ".join(messages))
             for i, row in enumerate(project.order):
                 qty = row.quantity - counts[i]
                 self.cell(i, 5, counts[i])

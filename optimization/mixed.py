@@ -4,6 +4,7 @@ from decimal import Decimal
 from heapq import heapify, heappop, heappush
 from math import isfinite
 
+from models.kits import requirements, restrict_to_kits
 from optimization.search_control import SearchStopped
 
 
@@ -78,6 +79,10 @@ def pack(project, *, control):
         if a != b:
             choices.append((i, b, a, h, True))
 
+    groups = requirements(project)
+    if groups:
+        return _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control)
+
     auto = project.auto_quantity
     total = sum(quantities)
     capacity = root[2] * root[3] * (limit-base)
@@ -126,7 +131,82 @@ def pack(project, *, control):
     return best[1]
 
 
-def _choose(choices, remaining, auto, length, width, height, strategy):
+def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control):
+    """Commit a pallet only after a trial has placed every reserved kit member."""
+    auto = project.auto_quantity
+    remaining = quantities.copy()
+    volumes = [a*b*h for a, b, h in zip(sizes[::3], sizes[1::3], sizes[2::3])]
+    capacity = root[2]*root[3]*max(0, limit-base)
+    loose = [i for i, row in enumerate(project.order) if not row.kit]
+    groups = sorted(groups.values(), key=lambda g: sum(volumes[i]*g[i] for i in g), reverse=True)
+    total = sum(quantities)
+    pallets = []
+
+    def trial(reserved, fill=False):
+        for strategy in ("volume", "grid", "height", "original", "area"):
+            pending = reserved.copy()
+            if fill:
+                for i in loose:
+                    pending[i] = capacity//volumes[i] if auto else remaining[i]
+            current = []
+            for x, y, z, choice in _fill(root, base, limit, choices, pending, False,
+                                         strategy, control, priority=reserved):
+                i, _, _, _, rotated = choice
+                current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
+                pending[i] -= 1
+            if all(not reserved[i] or not count for i, count in enumerate(pending)):
+                return current
+        return None
+
+    try:
+        while True:
+            control.checkpoint()
+            reserved = [0]*len(quantities)
+            space = capacity
+            current = []
+            for group in groups:
+                unit_volume = sum(volumes[i]*unit for i, unit in group.items())
+                high = space//unit_volume
+                if not auto:
+                    high = min(high, *(remaining[i]//unit for i, unit in group.items()))
+                low = 0
+                # Check the volume bound first. Regular grids often reach it.
+                copies = high
+                while low < high:
+                    control.checkpoint()
+                    candidate = reserved.copy()
+                    for i, unit in group.items():
+                        candidate[i] = copies*unit
+                    layout = trial(candidate)
+                    if layout is None:
+                        high = copies-1
+                    else:
+                        low = copies
+                        current = layout
+                    copies = (low+high+1)//2
+                for i, unit in group.items():
+                    reserved[i] = low*unit
+                space -= low*unit_volume
+            if space and any(auto or remaining[i] for i in loose):
+                current = trial(reserved, fill=True) or current
+            if not current:
+                break
+            pallets.append(current)
+            if auto:
+                break
+            for pos in current:
+                remaining[pos.item] -= 1
+            if len(pallets) == 1 or len(pallets) % 64 == 0:
+                control.progress(100*(total-sum(remaining))//total, f"Паллет с грузом: {len(pallets)}")
+            if not any(remaining):
+                break
+    except SearchStopped:
+        if control.cancelled:
+            raise
+    return pallets, remaining
+
+
+def _choose(choices, remaining, auto, length, width, height, strategy, reserved=None):
     best = score = None
     for choice in choices:
         i, a, b, h, _ = choice
@@ -140,13 +220,15 @@ def _choose(choices, remaining, auto, length, width, height, strategy):
             priority = volume * (capacity if auto else min(capacity, remaining[i]))
         elif strategy == "height":
             priority = h
-        key = priority, volume, count, a
+        elif strategy == "area":
+            priority = a*b
+        key = bool(reserved and reserved[i]), priority, volume, count, a
         if score is None or key > score:
             best, score = choice, key
     return best
 
 
-def _fill(root, base, limit, choices, remaining, auto, strategy, control):
+def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None):
     levels = [base]
     tops = {base: [root]}
     while levels:
@@ -160,7 +242,7 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control):
         while spaces:
             control.checkpoint()
             x, y, l, w = heappop(spaces)
-            choice = _choose(choices, remaining, auto, l, w, limit-z, strategy)
+            choice = _choose(choices, remaining, auto, l, w, limit-z, strategy, priority)
             if choice is None:
                 continue
             _, a, b, h, _ = choice
@@ -187,7 +269,14 @@ def repeat_layer(project, template, *, control):
     pallets = []
     total = sum(remaining)
     placed = 0
+    groups = requirements(project)
+    capacities = [0]*len(remaining)
+    for piece in template:
+        capacities[piece.item] += max(1, int((p.max_total_height_mm-p.base_height_mm+1e-8)
+                                            / heights[piece.item]))
     while True:
+        allowance = capacities.copy() if auto else [min(c, r) for c, r in zip(capacities, remaining)]
+        restrict_to_kits(groups, allowance)
         active = list(template)
         current = []
         level = 0
@@ -196,7 +285,7 @@ def repeat_layer(project, template, *, control):
             for piece in active:
                 control.checkpoint()
                 i = piece.item
-                if not auto and remaining[i] <= 0:
+                if allowance[i] <= 0:
                     continue
                 h = heights[i]
                 z = p.base_height_mm + level*h
@@ -206,6 +295,7 @@ def repeat_layer(project, template, *, control):
                 current.append(Placement(i, piece.x_mm, piece.y_mm, round(z, 9), piece.rotated))
                 if not auto:
                     remaining[i] -= 1
+                allowance[i] -= 1
                 following.append(piece)
                 placed += 1
                 if placed % 256 == 0:

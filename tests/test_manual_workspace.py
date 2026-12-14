@@ -399,3 +399,28 @@ def test_repeated_manual_order_feeds_truck(monkeypatch):
     page.table.cellWidget(0, 3).setValue(1)
     assert not truck.calculate.isEnabled()
     window.close()
+
+
+def test_kit_controls_invalidate_truck_and_show_remainder(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.add()
+    for i in range(2):
+        page.table.cellWidget(i, 7).setValue(3)
+    page.table.cellWidget(0, 3).setValue(65)
+    page.calculate()
+    wait_for_calculation(window)
+    assert not page.pallets and "№3" in page.info.text()
+    assert not window.truck_page.calculate.isEnabled()
+    page.table.cellWidget(0, 8).setValue(1)
+    page.calculate()
+    wait_for_calculation(window)
+    assert len(page.pallets) == 1 and len(page.pallets[0]) == 2
+    assert page.table.item(0, 6).text() == "64"
+    assert window.truck_page.calculate.isEnabled()
+    page.table.cellWidget(0, 7).setValue(0)
+    assert not page.pallets and not window.truck_page.calculate.isEnabled()
+    window.close()

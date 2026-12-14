@@ -38,6 +38,8 @@ class OrderItem:
     name: str
     quantity: int
     bundle: BundleSettings
+    kit: int = 0
+    per_kit: int = 0
 
 
 @dataclass
@@ -92,7 +94,8 @@ class Project:
             optimization=OptimizationSettings(**data.get("optimization", {})),
             results=data.get("results", {}),
             manual_layer=[ManualPlacement(**item) for item in data.get("manual_layer", [])],
-            order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]))
+            order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]),
+                             row.get("kit", 0), row.get("per_kit", 0))
                    for row in data.get("order", [])],
             auto_quantity=data.get("auto_quantity", False),
             manual_active=data.get("manual_active", False),
