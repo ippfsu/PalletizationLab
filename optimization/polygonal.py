@@ -1,12 +1,15 @@
 """One-layer DXF packing by contact pairs, mixed strips and free-region filling."""
 from dataclasses import replace
+from itertools import chain
 from math import floor
 
 import numpy as np
+import shapely as sh
 from shapely import Polygon, STRtree, affinity, box, get_parts, prepare, union_all
 
 from geometry.orientation import orient
 from optimization.rectangular import RectPlacement, optimize_rectangular
+from optimization.nfp import contacts
 from optimization.strips import Block, pack_strips
 from optimization.search_control import SearchControl, SearchStopped
 
@@ -85,13 +88,16 @@ def _grid(block, width, height, control):
     return items
 
 
-def _layouts(poses, width, height, target, control):
+def _layouts(zone, poses, width, height, target, control):
     # A smaller pair can replace a larger pair anywhere inside a rectangular strip.
     pairs = {}
-    for count, w, h, p, q, x, y, a, b in _blocks(poses, width, height, control, target):
+    proposals = chain(_blocks(poses, width, height, control, max(target, 2)),
+                      contacts(zone, poses, width, height, control))
+    for count, w, h, p, q, x, y, a, b in proposals:
         if any(u <= w and v <= h for u, v in pairs):
             continue
-        if not a.relate_pattern(affinity.translate(b, x, y), "F********"):
+        shifted = affinity.translate(b, x, y)
+        if not a.relate_pattern(shifted, "F********") and a.intersection(shifted).area > 1e-8:
             continue
         block = Block(w, h, (replace(p, x_mm=max(0, -x), y_mm=max(0, -y)),
                              replace(q, x_mm=max(0, x), y_mm=max(0, y))))
@@ -100,6 +106,9 @@ def _layouts(poses, width, height, target, control):
         if count > target:
             yield "По контуру", _grid(block, width, height, control)
             target = count
+    if target <= 2:
+        for block in sorted(pairs.values(), key=lambda b: b.width*b.height):
+            yield "Компактная пара", list(block.items)
     singles = {(p.length_mm, p.width_mm): Block(p.length_mm, p.width_mm, (p,))
                for _, p in poses}
     blocks = [*singles.values(), *pairs.values()]
@@ -173,7 +182,7 @@ def _measure(variant, geometry, limit, control):
         if key not in profiles:
             profiles[key] = orient(geometry, *key)
         shape = affinity.translate(profiles[key], p.x_mm+dx, p.y_mm+dy)
-        if not envelope.covers(shape):
+        if not envelope.covers(shape) and not envelope.buffer(1e-8, join_style="mitre").covers(shape):
             return None
         zones.append(Polygon(shape.exterior))
         inside.append(shape.intersection(pallet).area)
@@ -183,11 +192,18 @@ def _measure(variant, geometry, limit, control):
             control.checkpoint()
         for j in tree.query(zone):
             if j < i and not zone.relate_pattern(zones[j], "F********"):
-                return None
+                # Ignore only floating point slivers at coincident edges.
+                if zone.intersection(zones[j]).area > 1e-8:
+                    return None
     measured = variant.display_metrics()
     return replace(measured, polygonal=True, fill_percent=100*sum(inside)/pallet.area,
                    minimum_support_percent=100*min(inside)/geometry.area,
                    overhang_area_mm2=max(0, len(zones)*geometry.area-sum(inside)))
+
+
+def _footprint(items):
+    return ((max(p.right for p in items) - min(p.x_mm for p in items)) *
+            (max(p.top for p in items) - min(p.y_mm for p in items)))
 
 
 def optimize_polygonal(*, geometry, control=None, **options):
@@ -197,11 +213,16 @@ def optimize_polygonal(*, geometry, control=None, **options):
     limit = options.get("max_overhang_mm", 0)
     width = options["pallet_length_mm"] + 2*limit
     height = options["pallet_width_mm"] + 2*limit
-    zone = Polygon(geometry.exterior)
+    # Remove DXF origin noise on a working copy only.
+    local = orient(geometry, 0)
+    snapped = sh.transform(local, lambda xy: np.round(xy, 8))
+    if snapped.is_valid and not snapped.is_empty and snapped.area > 0:
+        local = snapped
+    zone = Polygon(local.exterior)
     upper = floor(width*height / zone.area)
     if upper > 25000:
         raise ValueError("Проверьте единицы DXF и размеры пачки. Предел — 25 000 пачек.")
-    x, y, X, Y = geometry.bounds
+    x, y, X, Y = local.bounds
     options.update(bundle_length_mm=X-x, bundle_width_mm=Y-y, alternate_layers=False,
                    max_total_height_mm=min(options["max_total_height_mm"],
                                            options["base_height_mm"]+options["bundle_height_mm"]))
@@ -210,22 +231,29 @@ def optimize_polygonal(*, geometry, control=None, **options):
         return []
     template = replace(variants[0], layer_placements=[], name="По габаритам")
     baseline = _measure(template, geometry, limit, control)
+    compact = None
     previous = None
     best = baseline
     try:
-        if best is None or best.bundles_per_layer < upper:
+        if best is None or best.bundles_per_layer < upper or upper == 2:
             poses = [(s, p) for s, p in _poses(zone) if p.length_mm <= width and p.width_mm <= height]
             target = best.bundles_per_layer if best else 0
-            for name, items in _layouts(poses, width, height, target, control):
-                if not items or len(items) > upper or (best and len(items) <= best.bundles_per_layer):
+            for name, items in _layouts(zone, poses, width, height, target, control):
+                tighter = (best and len(items) == best.bundles_per_layer == 2 and
+                           _footprint(items) < _footprint((compact or best).placements) - 1e-7)
+                if not items or len(items) > upper or (best and len(items) <= best.bundles_per_layer and not tighter):
                     continue
                 candidate = _measure(replace(template, placements=items, name=name),
                                      geometry, limit, control)
                 if candidate:
-                    if best is not baseline and best and best.name != name:
+                    if tighter:
+                        if candidate.max_overhang_mm <= best.max_overhang_mm + 1e-8:
+                            compact = candidate
+                        continue
+                    if best and best is not baseline and best.name != name:
                         previous = best
                     best = candidate
-                    if len(items) == upper:
+                    if len(items) == upper and upper > 2:
                         break
             if best and best.bundles_per_layer < upper and poses:
                 control.progress(95, "Проверка свободных участков")
@@ -241,6 +269,8 @@ def optimize_polygonal(*, geometry, control=None, **options):
             raise
     if best is None:
         return []
+    if compact and best.bundles_per_layer == 2:
+        best = compact
     results = [best]
     if previous:
         results.append(previous)

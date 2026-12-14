@@ -100,3 +100,41 @@ def test_strip_timeout_preserves_validated_grid():
                                 bundle_height_mm=20, boxes_per_bundle=5)
     assert control.stop_reason
     assert result[0].total_bundles == 120
+
+
+@pytest.mark.parametrize("shape,w,h", [
+    (box(0, 2, 3, 3).union(box(1, 0, 2, 2)), 4, 4),
+    (Polygon([(0, 0), (2, 0), (2, 1), (3, 1), (3, 2), (1, 2), (1, 1), (0, 1)]), 5, 2),
+    (Polygon([(0, 0), (5, 0), (4, 1), (1, 2), (0, 4)]), 5, 4),
+], ids=["T-contact", "zigzag", "slanted"])
+def test_arbitrary_contacts(shape, w, h):
+    best, baseline = solve(shape, w, h)
+    assert best.total_bundles == 2 and baseline.total_bundles == 1
+    a, b = [place_dxf_profile(shape, p, *best.display_offset()) for p in best.placements]
+    assert a.intersection(b).area == 0
+    assert box(0, 0, w, h).covers(a.union(b))
+
+
+def test_decimal_origin_and_reversed_profile():
+    from shapely import affinity
+    shape = Polygon([(0, 0), (60, 0), (60, 78.00000000000001), (30, 78), (30, 20), (0, 20)])
+    for angle in (0, 90, 180, 270):
+        a = affinity.translate(affinity.rotate(shape, angle), 13.33125, 11.69375)
+        assert solve(a, 90, 78)[0].total_bundles == 2
+        assert solve(a, 60, 98)[0].total_bundles == 2
+        assert solve(a, 60, 97.99)[0].total_bundles == 1
+
+
+def test_compact_pair_when_rectangular_pair_fits():
+    shape = Polygon([(0, 0), (60, 0), (60, 78), (30, 78), (30, 20), (0, 20)])
+    best, baseline = solve(shape, 60, 156)
+    assert best.total_bundles == baseline.total_bundles == 2
+    assert max(p.top for p in best.placements) == 98
+
+
+def test_nfp_finds_pair_without_vertex_sampler(monkeypatch):
+    monkeypatch.setattr("optimization.polygonal._blocks", lambda *args: ())
+    shape = box(0, 2, 3, 3).union(box(1, 0, 2, 2))
+    best = solve(shape, 4, 4)[0]
+    assert best.total_bundles == 2
+    assert best.name != "С дозаполнением"
