@@ -59,11 +59,17 @@ class MixedDialog(ManualLayerDialog):
             text = f"Слой на высоте {self.layer.z:g} мм заменит прежнюю схему начиная с настила."
             text += " Остальные позиции будут уложены автоматически."
         groups = requirements(self.layer.project)
+        unbalanced = []
         if groups and not (self.repeat.isChecked() and self.layer.placements):
             counts = Counter(piece.item for group in self.layer.groups.values() for piece in group)
             missing = list(incomplete(groups, counts))
             if missing:
                 text += " Неполные комплекты: " + ", ".join(f"№{k}" for k in missing)
+            unbalanced = [k for k in missing if all(self.layer.project.order[i].per_kit == 0
+                                                   for i in groups[k])]
+            if unbalanced:
+                text += ". Для «Макс» выровняйте количество пачек каждой позиции на паллете."
+        self.apply_button.setEnabled(not unbalanced)
         self.repeat_note.setText(text)
 
     def update_levels(self):

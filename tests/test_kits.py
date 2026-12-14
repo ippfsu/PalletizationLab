@@ -108,18 +108,18 @@ def test_max_rolls_over_at_height_with_unequal_quantities(manual):
         pallets, rest = repeat_layer(p, [Piece(0, 0), Piece(100, 0, item=1)], control=SearchControl())
     else:
         pallets, rest = pack(p, control=SearchControl())
-    assert rest == [0, 0]
-    assert [len(pallet) for pallet in pallets] == [6, 6, 3]
-    assert all({pos.item for pos in pallet} == {0, 1} for pallet in pallets)
+    assert rest == [1, 0]
+    assert [Counter(pos.item for pos in pallet) for pallet in pallets] == [
+        {0: 3, 1: 3}, {0: 3, 1: 3}, {0: 1, 1: 1}]
     assert max(pos.z for pallet in pallets for pos in pallet) == 200
 
 
-def test_max_fills_extra_space_before_starting_next_pallet():
+def test_max_leaves_unpaired_bundles_even_with_space():
     p = order(linked(100, 6), linked(100, 1), length=300, height=200)
     pallets, rest = pack(p, control=SearchControl())
-    assert rest == [0, 0]
-    assert [len(pallet) for pallet in pallets] == [6, 1]
-    assert Counter(pos.item for pos in pallets[0]) == {0: 5, 1: 1}
+    assert rest == [5, 0]
+    assert len(pallets) == 1
+    assert Counter(pos.item for pos in pallets[0]) == {0: 1, 1: 1}
 
 
 def test_missing_dxf_uses_free_deck_then_next_pallet(tmp_path):
@@ -147,6 +147,21 @@ def test_missing_type_auto_quantity_on_partial_manual_pallet():
 def test_max_keeps_room_for_missing_member_on_top():
     p = order(linked(100, 7), linked(100, 1), length=100, height=400)
     pallets, rest = repeat_layer(p, [Piece(0, 0)], control=SearchControl())
-    assert rest == [0, 0]
-    assert [len(pallet) for pallet in pallets] == [4, 4]
-    assert pallets[0][-1].item == 1 and pallets[0][-1].z == 300
+    assert rest == [6, 0]
+    assert len(pallets) == 1 and len(pallets[0]) == 2
+    assert pallets[0][-1].item == 1 and pallets[0][-1].z == 100
+
+
+def test_max_auto_odd_capacity_and_loose_filler():
+    p = order(linked(100, 1), linked(100, 1), linked(100, 1, 0), length=500)
+    p.auto_quantity = True
+    pallets, _ = pack(p, control=SearchControl())
+    assert Counter(t.item for t in pallets[0]) == {0: 2, 1: 2, 2: 1}
+
+
+def test_max_three_members_unequal_stock():
+    p = order(linked(100, 7), linked(100, 6), linked(100, 3), length=500)
+    pallets, rest = pack(p, control=SearchControl())
+    assert rest == [4, 3, 0]
+    assert len(pallets) == 3
+    assert all(Counter(t.item for t in pallet) == {0: 1, 1: 1, 2: 1} for pallet in pallets)

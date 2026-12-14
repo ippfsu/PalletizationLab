@@ -146,7 +146,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
     for piece in template:
         stack_capacity[piece.item] += max(1, (limit-base)//sizes[3*piece.item+2])
     automatic = [choice for choice in choices if choice[0] not in manual]
-    groups = sorted(groups.values(), key=lambda g: sum(volumes[i]*(g[i] or 1) for i in g), reverse=True)
+    groups = sorted(groups.values(), key=lambda g: sum(volumes[i]*g[i] for i in g), reverse=True)
     total = sum(quantities)
     pallets = []
 
@@ -158,13 +158,6 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             needed = reserved.copy()
             for i in extras:
                 pending[i] = max(reserved[i], capacity//volumes[i]) if auto else remaining[i]
-            # Leave room for required automatic members above manual stacks.
-            spare = max(0, capacity - sum(n*v for n, v in zip(needed, volumes)))
-            for i in extras:
-                if i in manual and i not in manual_loose:
-                    extra = min(pending[i]-needed[i], stack_capacity[i]-needed[i], spare//volumes[i])
-                    pending[i] = needed[i]+extra
-                    spare -= extra*volumes[i]
             for i in manual_loose:
                 pending[i] = stack_capacity[i] if auto else remaining[i]
             current, surfaces = _columns(template, pending, needed, sizes, scale, root,
@@ -195,11 +188,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             reserved = [0]*len(quantities)
             space = capacity
             current = []
-            for members in groups:
-                flexible = not any(members.values())
-                group = ({i: 1 for i in members if auto or remaining[i]} if flexible else members)
-                if not group:
-                    continue
+            for group in groups:
                 unit_volume = sum(volumes[i]*unit for i, unit in group.items())
                 high = space//unit_volume
                 for i, unit in group.items():
@@ -225,18 +214,6 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 for i, unit in group.items():
                     reserved[i] = low*unit
                 space -= low*unit_volume
-                if flexible and low and space:
-                    # Reserve at least one of each active member, then allow
-                    # unequal quantities to fill any remaining space.
-                    expanded = trial(reserved, group)
-                    if expanded:
-                        current = expanded
-                        for i in group:
-                            reserved[i] = 0
-                        for pos in expanded:
-                            if pos.item in group:
-                                reserved[pos.item] += 1
-                        space = capacity-sum(v*n for v, n in zip(volumes, reserved))
             if any(auto or remaining[i] for i in loose):
                 current = trial(reserved, loose) or current
             if not current:

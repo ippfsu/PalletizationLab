@@ -414,8 +414,9 @@ def test_kit_controls_invalidate_truck_and_show_remainder(monkeypatch):
     page.calculate()
     wait_for_calculation(window)
     assert page.table.cellWidget(0, 8).text() == "Макс"
-    assert [len(pallet) for pallet in page.pallets] == [64, 2]
-    assert page.table.item(0, 6).text() == "0"
+    assert [len(pallet) for pallet in page.pallets] == [2]
+    assert page.table.item(0, 6).text() == "64"
+    assert window.truck_page.loaded_pallet.boxes == 40
     assert window.truck_page.calculate.isEnabled()
     page.table.cellWidget(0, 8).setValue(1)
     page.calculate()
@@ -426,3 +427,23 @@ def test_kit_controls_invalidate_truck_and_show_remainder(monkeypatch):
     page.table.cellWidget(0, 7).setValue(0)
     assert not page.pallets and not window.truck_page.calculate.isEnabled()
     window.close()
+
+
+def test_max_local_edits_require_equal_counts():
+    from gui.mixed_manual import MixedDialog
+    from tests.test_kits import linked, order
+
+    app = QApplication.instance() or QApplication([])
+    dialog = MixedDialog(order(linked(100, 2), linked(100, 2)), [])
+    dialog.repeat.setChecked(False)
+    dialog.start_placement(False)
+    dialog.place(0, 0)
+    assert not dialog.apply_button.isEnabled()
+    dialog.repeat.setChecked(True)
+    assert dialog.apply_button.isEnabled()
+    dialog.repeat.setChecked(False)
+    dialog.types.setCurrentIndex(1)
+    dialog.start_placement(False)
+    dialog.place(100, 0)
+    assert dialog.apply_button.isEnabled()
+    dialog.close()

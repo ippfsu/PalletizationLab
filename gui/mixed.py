@@ -27,7 +27,7 @@ class MixedPage(QWidget):
         layout.addWidget(QLabel("Задайте паллету и пачку на вкладке «Паллетизация», затем добавьте пачку в заказ. "
                                 "Для изменения размеров замените строку текущей пачкой."))
         tip = QLabel("Для совместной укладки задайте строкам одинаковый номер комплекта. "
-                     "«Макс» заполняет паллеты по очереди. Для точной пропорции укажите числа во всех строках комплекта.")
+                     "«Макс» — поровну на каждой паллете. Для другой пропорции укажите числа.")
         tip.setWordWrap(True)
         layout.addWidget(tip)
         bar = QHBoxLayout()
@@ -157,7 +157,7 @@ class MixedPage(QWidget):
                 units = QSpinBox()
                 units.setRange(0, 1000000)
                 units.setSpecialValueText("Макс")
-                units.setToolTip("0 — Макс. Если в комплекте задана числовая пропорция, Макс считается одной пачкой.")
+                units.setToolTip("Макс — по одной пачке этой позиции на каждый полный комплект. Лишние пачки остаются в остатке.")
                 units.setValue(row.per_kit)
                 units.setEnabled(bool(row.kit))
                 kit.valueChanged.connect(partial(self.change_kit, row, units))
@@ -254,7 +254,7 @@ class MixedPage(QWidget):
                     left = {i: max(0, project.order[i].quantity-counts[i]) for i in group}
                     if any(left.values()):
                         reason = "не удалось разместить вместе"
-                        if any(group.values()) and any(left[i] < n for i, n in group.items()):
+                        if any(left[i] < n for i, n in group.items()):
                             reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
             return scene, counts, loads, messages
