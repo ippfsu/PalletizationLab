@@ -89,7 +89,8 @@ class DefaultsDialog(QDialog):
         form = tab("Пачка")
         mode = field("bundle.mode", "Геометрия", NoWheelComboBox())
         mode.addItem("Прямоугольная по размерам", "rectangular")
-        mode.addItem("DXF-контур", "dxf_bounds")
+        mode.addItem("DXF по габаритам", "dxf_bounds")
+        mode.addItem("DXF по контуру · один слой", "polygonal")
         field("bundle.box_length_mm", "Длина коробки")
         field("bundle.box_width_mm", "Ширина коробки")
         field("bundle.single_box_height_mm", "Высота одной коробки")
@@ -160,7 +161,8 @@ class DefaultsDialog(QDialog):
                 dialog = DxfPreviewDialog(import_dxf(path), parent=self)
                 if dialog.exec():
                     self.set_dxf(path, dialog.selected_index)
-                    self.fields["bundle.mode"].setCurrentIndex(1)
+                    if self.fields["bundle.mode"].currentIndex() == 0:
+                        self.fields["bundle.mode"].setCurrentIndex(1)
             except Exception as exc:
                 QMessageBox.warning(self, "Ошибка DXF", str(exc))
 

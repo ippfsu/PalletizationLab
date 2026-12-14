@@ -9,7 +9,7 @@ from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QTabWidget, QFileDialog, QMessageBox,
-    QToolBar, QLabel, QInputDialog, QDialog
+    QInputDialog, QDialog
 )
 
 from gui.styles import APP_STYLE
@@ -23,6 +23,7 @@ from geometry.dxf_importer import DxfImportError, import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
 from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
+from optimization.polygonal import optimize_polygonal
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
 from optimization.truck import LoadedPallet, optimize_truck, optimize_order_truck
 from visualization.pallet_scene import prepare_pallet_scene
@@ -52,7 +53,6 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
 
         self._create_actions()
-        self._create_toolbar()
         self.pallet_page.import_dxf_button.clicked.connect(self.import_dxf)
         self.pallet_page.preview_dxf_button.clicked.connect(self.preview_dxf)
         self.pallet_page.calculate_button.clicked.connect(self.calculate_pallet)
@@ -62,7 +62,7 @@ class MainWindow(QMainWindow):
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
         self.pallet_variants = []
         self.pallet_variant_mode = "rectangular"
-        self.statusBar().showMessage("Готово. Автоматическая раскладка выполняется по прямоугольным габаритам.")
+        self.statusBar().showMessage("Готово. Выберите геометрию пачки и способ расчёта.")
         self._load_into_widgets()
         self._update_title()
         self._load_default_dxf()
@@ -86,6 +86,10 @@ class MainWindow(QMainWindow):
         self.save_action = QAction("Сохранить", self)
         self.save_as_action = QAction("Сохранить как…", self)
         self.exit_action = QAction("Выход", self)
+        self.new_action.setShortcut("Ctrl+N")
+        self.open_action.setShortcut("Ctrl+O")
+        self.save_action.setShortcut("Ctrl+S")
+        self.save_as_action.setShortcut("Ctrl+Shift+S")
         self.new_action.triggered.connect(self.new_project)
         self.open_action.triggered.connect(self.open_project)
         self.save_action.triggered.connect(self.save_project)
@@ -97,15 +101,6 @@ class MainWindow(QMainWindow):
         menu = self.menuBar().addMenu("Настройки")
         self.defaults_action = menu.addAction("Редактировать умолчания…")
         self.defaults_action.triggered.connect(self.edit_defaults)
-
-    def _create_toolbar(self):
-        toolbar = QToolBar("Основные действия")
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
-        for action in (self.new_action, self.open_action, self.save_action, self.save_as_action):
-            toolbar.addAction(action)
-        toolbar.addSeparator()
-        toolbar.addWidget(QLabel("  Palletization Lab  |  Прямоугольная раскладка + DXF 3D-контур"))
 
     def _load_into_widgets(self):
         self.pallet_page.load_project(self.project)
@@ -179,7 +174,8 @@ class MainWindow(QMainWindow):
         self.project.bundle.dxf_source = self.dxf_path
         self.project.bundle.dxf_candidate_index = index
         self.pallet_page.set_dxf_geometry(self.dxf_path, candidate, index)
-        self.pallet_page.bundle_mode.setCurrentIndex(1)
+        if self.pallet_page.bundle_mode.currentData() != "polygonal":
+            self.pallet_page.bundle_mode.setCurrentIndex(1)
         self.invalidate_geometry_results()
         self.statusBar().showMessage(
             f"DXF загружен: {candidate.length_mm:.1f} × {candidate.width_mm:.1f} мм; площадь {candidate.area_mm2:.1f} мм²"
@@ -266,10 +262,11 @@ class MainWindow(QMainWindow):
             return
         try:
             self.pallet_variant_mode = self.project.results.get("pallet_variant_mode", self.project.bundle.mode)
-            if self.pallet_variant_mode in ("dxf_bounds", "irregular"):
+            if self.pallet_variant_mode in ("dxf_bounds", "irregular", "polygonal"):
                 if self.pallet_page.dxf_geometry is None:
                     return
-                self.pallet_variant_mode = "dxf_bounds"
+                if self.pallet_variant_mode == "irregular":
+                    self.pallet_variant_mode = "dxf_bounds"
             variants = [RectPackingVariant.from_dict(item) for item in stored]
             selected = max(0, min(len(variants) - 1, int(self.project.results.get("selected_pallet_variant", 0))))
         except (ValueError, KeyError, TypeError) as exc:
@@ -418,7 +415,7 @@ class MainWindow(QMainWindow):
         self._collect_from_widgets()
         try:
             bundle_height = self.project.bundle.bundle_height_mm
-            use_dxf_bounds = self.project.bundle.mode in ("dxf_bounds", "irregular")
+            use_dxf_bounds = self.project.bundle.mode in ("dxf_bounds", "irregular", "polygonal")
             if use_dxf_bounds:
                 if self.pallet_page.dxf_geometry is None:
                     raise ValueError("Сначала импортируйте DXF и выберите внешний контур.")
@@ -429,10 +426,11 @@ class MainWindow(QMainWindow):
                 bundle_length = self.project.bundle.box_length_mm
                 bundle_width = self.project.bundle.box_width_mm
 
-            # Automatic placement always uses axis-aligned bounding rectangles.
-            # DXF is retained only as the visual extrusion profile in the 3D view.
+            polygonal = self.project.bundle.mode == "polygonal"
+            solver = (partial(optimize_polygonal, geometry=self.pallet_page.dxf_geometry)
+                      if polygonal else optimize_rectangular)
             calculate = partial(
-                optimize_rectangular,
+                solver,
                 pallet_length_mm=self.project.pallet.length_mm,
                 pallet_width_mm=self.project.pallet.width_mm,
                 base_height_mm=self.project.pallet.base_height_mm,
@@ -449,7 +447,7 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "Невозможно рассчитать укладку", str(exc))
             return
-        mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
+        mode = "polygonal" if polygonal else ("dxf_bounds" if use_dxf_bounds else "rectangular")
         geometry = self.pallet_page.dxf_geometry if use_dxf_bounds else None
 
         def prepare(variants, *, control):
@@ -496,7 +494,7 @@ class MainWindow(QMainWindow):
         if self.calculation is not None or not 0 <= index < len(self.pallet_variants):
             return
         variant = self.pallet_variants[index]
-        geometry = self.pallet_page.dxf_geometry if self.pallet_variant_mode == "dxf_bounds" else None
+        geometry = self.pallet_page.dxf_geometry if self.pallet_variant_mode in ("dxf_bounds", "polygonal") else None
         previous = self.project.results.get("selected_pallet_variant", 0)
 
         def prepare(_result, *, control):
@@ -523,7 +521,7 @@ class MainWindow(QMainWindow):
                                  metrics.overhang_right_mm, metrics.overhang_front_mm,
                                  metrics.overhang_back_mm),
             f"{metrics.overhang_area_mm2 / 1_000_000:.3f} м²",
-            f"{variant.minimum_support_percent:.1f} %" + (" (A/B)" if variant.alternating_used else " (одинаковые слои)"),
+            f"{variant.minimum_support_percent:.1f} %" + (" (один слой)" if variant.polygonal else " (A/B)" if variant.alternating_used else " (одинаковые слои)"),
         ]
         self.show_pallet_values(values)
         self.project.results["selected_pallet_variant"] = index

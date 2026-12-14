@@ -16,8 +16,6 @@ def place_dxf_profile(geometry, placement, dx: float, dy: float):
     from shapely import affinity
 
     angle = 90 * placement.rotated + 180 * placement.half_turned
-    if angle:
-        geometry = affinity.rotate(geometry, angle, origin=(0, 0))
-    min_x, min_y, _, _ = geometry.bounds
-    return affinity.translate(geometry, xoff=placement.x_mm + dx - min_x,
-                              yoff=placement.y_mm + dy - min_y)
+    from geometry.orientation import orient
+    profile = orient(geometry, angle, getattr(placement, "flipped", False))
+    return affinity.translate(profile, placement.x_mm + dx, placement.y_mm + dy)

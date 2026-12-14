@@ -19,6 +19,7 @@ class RectPlacement:
     width_mm: float
     rotated: bool
     half_turned: bool = False
+    flipped: bool = False
 
     @property
     def right(self) -> float:
@@ -54,6 +55,7 @@ class RectPackingVariant:
     layer_placements: list[list[RectPlacement]] = field(default_factory=list)
     minimum_support_percent: float = 100.0
     alternating_used: bool = False
+    polygonal: bool = False
 
     @property
     def bundles_per_layer(self) -> int:
@@ -118,6 +120,8 @@ class RectPackingVariant:
                 (self.pallet_width_mm - min_y - max_y) / 2)
 
     def display_metrics(self) -> "RectPackingVariant":
+        if self.polygonal:  # Already measured on centred material profiles.
+            return self
         dx, dy = self.display_offset()
         layers = self.layer_placements or [self.placements]
         distinct = {id(layer): layer for layer in layers}

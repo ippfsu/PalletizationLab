@@ -79,6 +79,7 @@ class PalletWorkspace(QWidget):
         self.bundle_mode = NoWheelComboBox()
         self.bundle_mode.addItem("Прямоугольная по размерам", "rectangular")
         self.bundle_mode.addItem("DXF-контур, расчёт по габаритам", "dxf_bounds")
+        self.bundle_mode.addItem("DXF по контуру · один слой", "polygonal")
         self.box_length = number(400)
         self.box_width = number(300)
         self.single_height = number(10)
@@ -189,6 +190,9 @@ class PalletWorkspace(QWidget):
 
     def _update_mode(self):
         rectangular = self.bundle_mode.currentData() == "rectangular"
+        polygonal = self.bundle_mode.currentData() == "polygonal"
+        self.alternate.setEnabled(not polygonal)
+        self.support.setEnabled(not polygonal)
         self.box_length.setEnabled(rectangular)
         self.box_width.setEnabled(rectangular)
         self.dxf_label.setEnabled(not rectangular)
@@ -208,7 +212,8 @@ class PalletWorkspace(QWidget):
         self.base_height.setValue(project.pallet.base_height_mm)
         self.max_height.setValue(project.pallet.max_total_height_mm)
         self.max_overhang.setValue(getattr(project.pallet, "max_overhang_mm", 0.0))
-        self.bundle_mode.setCurrentIndex(0 if project.bundle.mode == "rectangular" else 1)
+        mode_index = self.bundle_mode.findData(project.bundle.mode)
+        self.bundle_mode.setCurrentIndex(mode_index if mode_index >= 0 else 1)
         self.box_length.setValue(project.bundle.box_length_mm)
         self.box_width.setValue(project.bundle.box_width_mm)
         self.single_height.setValue(project.bundle.single_box_height_mm)

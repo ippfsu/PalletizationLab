@@ -447,3 +447,38 @@ def test_max_local_edits_require_equal_counts():
     dialog.place(100, 0)
     assert dialog.apply_button.isEnabled()
     dialog.close()
+
+
+def test_polygonal_workspace_and_file_menu(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QToolBar
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    assert not window.findChildren(QToolBar)
+    actions = window.menuBar().actions()[0].menu().actions()
+    for action in (window.new_action, window.open_action, window.save_action, window.save_as_action):
+        assert action in actions and not action.shortcut().isEmpty()
+    page = window.pallet_page
+    source = (Path(__file__).parent / "fixtures" / "l_shape.dxf").resolve()
+    window.dxf_path = str(source)
+    page.set_dxf_geometry(str(source), import_dxf(source).candidates[0])
+    page.pallet_length.setValue(165)
+    page.pallet_width.setValue(90)
+    page.max_overhang.setValue(0)
+    page.bundle_mode.setCurrentIndex(page.bundle_mode.findData("polygonal"))
+    assert not page.alternate.isEnabled()
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    assert [v.total_bundles for v in window.pallet_variants] == [2, 1]
+    path = save_project(window.project, tmp_path / "contour", str(source))
+    window.project, _ = load_project(path)
+    window.dxf_path = window.project.bundle.dxf_source
+    page.clear_dxf_geometry()
+    assert window._restore_dxf_geometry()
+    window._load_into_widgets()
+    window.restore_pallet_results()
+    wait_for_calculation(window)
+    assert window.pallet_variant_mode == page.bundle_mode.currentData() == "polygonal"
+    assert window.pallet_variants[0].polygonal
+    window.close()

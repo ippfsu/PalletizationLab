@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from shapely import affinity
 
+from geometry.orientation import orient
 from visualization.polygon_mesh import polygon_prism_mesh_data
 
 
@@ -34,7 +35,8 @@ class PalletScene:
 def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
     caption = ""
     if geometry is not None:
-        caption = ("Ручная схема DXF" if manual
+        caption = ("DXF по контуру · один слой" if getattr(variant, "polygonal", False)
+                   else "Ручная схема DXF" if manual
                    else "Раскладка рассчитана по габаритным прямоугольникам DXF")
     control.progress(0, "Подготовка 3D-модели")
     dx, dy = (0, 0) if manual else variant.display_offset()
@@ -57,7 +59,8 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
                 if index % 256 == 0:
                     control.checkpoint()
                 shape = ((p.length_mm, p.width_mm, height) if geometry is None
-                         else 90 * p.rotated + 180 * getattr(p, "half_turned", False))
+                         else (90 * p.rotated + 180 * getattr(p, "half_turned", False),
+                               getattr(p, "flipped", False)))
                 by_shape.setdefault(shape, []).append((p.x_mm + dx, p.y_mm + dy))
             layer_cache[key] = {shape: np.asarray(xy) for shape, xy in by_shape.items()}
         for shape, xy in layer_cache[key].items():
@@ -83,9 +86,7 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
         if geometry is None:
             batches.append(BundleInstances(positions, size=shape))
             continue
-        profile = affinity.rotate(geometry, shape, origin=(0, 0)) if shape else geometry
-        x0, y0, _, _ = profile.bounds
-        profile = affinity.translate(profile, -x0, -y0)
+        profile = orient(geometry, *shape)
         mesh = polygon_prism_mesh_data(profile, 0, height, checkpoint=control.checkpoint)
         batches.append(BundleInstances(positions, mesh=mesh))
     control.progress(100, "3D-модель подготовлена")
