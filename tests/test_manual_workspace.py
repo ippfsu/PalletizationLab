@@ -278,3 +278,22 @@ def test_save_as_uses_named_json_and_save_after_open_reuses_it(tmp_path, monkeyp
     assert not (tmp_path / "project.json").exists()
     reopened.close()
     window.close()
+
+
+def test_mixed_order_ui(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.table.cellWidget(0, 3).setValue(65)
+    page.calculate()
+    wait_for_calculation(window)
+    assert len(page.pallets) == 2
+    page.selector.setValue(2)
+    wait_for_calculation(window)
+    assert page.table.item(0, 4).text() == "1"
+    page.auto.setChecked(True)
+    assert window.project.auto_quantity and not page.pallets
+    window.close()

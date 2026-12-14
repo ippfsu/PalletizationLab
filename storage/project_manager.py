@@ -49,8 +49,12 @@ def save_project(project: Project, target_dir: str | Path, dxf_path: str | None 
         raise OSError(f"Нет доступа на запись в папку проекта: {folder}") from exc
 
     data = project.to_dict()
-    if dxf_path:
-        source = Path(dxf_path)
+    sources = [(data["bundle"], dxf_path)]
+    sources.extend((row["bundle"], row["bundle"]["dxf_source"]) for row in data["order"])
+    for bundle, source_path in sources:
+        if not source_path:
+            continue
+        source = Path(source_path)
         if not source.is_file():
             raise FileNotFoundError(f"DXF-файл не найден: {source}")
         geometry_dir = folder / "geometry"
@@ -62,7 +66,7 @@ def save_project(project: Project, target_dir: str | Path, dxf_path: str | None 
             suffix += 1
         if not destination.exists():
             shutil.copy2(source, destination)
-        data["bundle"]["dxf_source"] = (Path("geometry") / destination.name).as_posix()
+        bundle["dxf_source"] = (Path("geometry") / destination.name).as_posix()
 
     output = folder / filename
     temp = None
@@ -82,10 +86,12 @@ def load_project(json_path: str | Path) -> tuple[Project, Path]:
     with path.open("r", encoding="utf-8") as stream:
         data: dict[str, Any] = json.load(stream)
     project = Project.from_dict(data)
-    source = project.bundle.dxf_source
-    if source:
+    for bundle in [project.bundle, *(row.bundle for row in project.order)]:
+        source = bundle.dxf_source
+        if not source:
+            continue
         candidate = Path(source)
         if not candidate.is_absolute():
             candidate = path.parent / candidate
-        project.bundle.dxf_source = str(candidate.resolve())
+        bundle.dxf_source = str(candidate.resolve())
     return project, path.parent

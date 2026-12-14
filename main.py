@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from gui.styles import APP_STYLE
 from gui.calculation_worker import CalculationProgress, CalculationWorker
+from gui.mixed import MixedPage
 from gui.workspace import PalletWorkspace, TruckWorkspace
 from models.project import Project
 from storage.project_manager import ensure_projects_root, load_project, save_project
@@ -43,6 +44,8 @@ class MainWindow(QMainWindow):
         self.pallet_page = PalletWorkspace()
         self.truck_page = TruckWorkspace()
         self.tabs.addTab(self.pallet_page, "Паллетизация")
+        self.mixed_page = MixedPage(self)
+        self.tabs.addTab(self.mixed_page, "Смешанный заказ")
         self.tabs.addTab(self.truck_page, "Загрузка автомобиля")
         self.setCentralWidget(self.tabs)
 
@@ -87,6 +90,7 @@ class MainWindow(QMainWindow):
     def _load_into_widgets(self):
         self.pallet_page.load_project(self.project)
         self.truck_page.load_project(self.project)
+        self.mixed_page.load()
 
     def _collect_from_widgets(self):
         self.pallet_page.write_project(self.project)
@@ -559,6 +563,8 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Ошибка сохранения", str(exc))
             return
         self.project_file = output.resolve()
+        for row, saved in zip(self.project.order, saved_project.order):
+            row.bundle.dxf_source = saved.bundle.dxf_source
         if self.dxf_path:
             self.dxf_path = saved_project.bundle.dxf_source
             self.project.bundle.dxf_source = self.dxf_path

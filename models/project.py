@@ -34,6 +34,13 @@ class BundleSettings:
 
 
 @dataclass
+class OrderItem:
+    name: str
+    quantity: int
+    bundle: BundleSettings
+
+
+@dataclass
 class TruckSettings:
     length_mm: float = 13600.0
     width_mm: float = 2450.0
@@ -63,6 +70,9 @@ class Project:
     manual_layer: list[ManualPlacement] = field(default_factory=list)
     manual_active: bool = False
 
+    order: list[OrderItem] = field(default_factory=list)
+    auto_quantity: bool = False
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -82,5 +92,8 @@ class Project:
             optimization=OptimizationSettings(**data.get("optimization", {})),
             results=data.get("results", {}),
             manual_layer=[ManualPlacement(**item) for item in data.get("manual_layer", [])],
+            order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]))
+                   for row in data.get("order", [])],
+            auto_quantity=data.get("auto_quantity", False),
             manual_active=data.get("manual_active", False),
         )

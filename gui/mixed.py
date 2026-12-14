@@ -1,0 +1,214 @@
+from collections import Counter
+from copy import deepcopy
+from functools import partial
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QCheckBox,
+                               QLabel, QSpinBox, QTableWidget, QTableWidgetItem, QMessageBox,
+                               QAbstractItemView, QSplitter)
+from PySide6.QtCore import Qt
+
+from models.project import OrderItem
+from optimization.mixed import pack
+from visualization.pallet_scene import mixed_color, mixed_scene
+from visualization.viewport import Viewport
+
+
+class MixedPage(QWidget):
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Задайте паллету и пачку на вкладке «Паллетизация», затем добавьте пачку в заказ. "
+                                "Для изменения размеров замените строку текущей пачкой."))
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        for label, fn in [("Добавить пачку", self.add), ("Заменить", lambda: self.add(True)),
+                          ("Дублировать", self.duplicate), ("Удалить", self.remove),
+                          ("Рассчитать заказ", self.calculate)]:
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, callback=fn: callback())
+            bar.addWidget(button)
+        self.auto = QCheckBox("Автоподбор на одну паллету")
+        self.auto.toggled.connect(self.toggle)
+        bar.addWidget(self.auto)
+        self.selector = QSpinBox()
+        self.selector.setPrefix("Паллета ")
+        self.selector.setMinimum(1)
+        self.selector.setKeyboardTracking(False)
+        self.selector.valueChanged.connect(self.select)
+        bar.addWidget(self.selector)
+        self.info = QLabel()
+        layout.addWidget(self.info)
+        split = QSplitter(Qt.Orientation.Vertical)
+        layout.addWidget(split)
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ, пачек",
+                                              "На паллете", "Всего уложено", "Остаток"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.itemChanged.connect(self.rename)
+        split.addWidget(self.table)
+        self.view = Viewport()
+        split.addWidget(self.view)
+        split.setSizes([200, 500])
+
+    def load(self):
+        self.rows = self.window.project.order
+        with QSignalBlocker(self.auto):
+            self.auto.setChecked(self.window.project.auto_quantity)
+        self.refresh()
+
+    def toggle(self, checked):
+        self.window.project.auto_quantity = checked
+        self.refresh()
+
+    def rename(self, cell):
+        if cell.column() == 0:
+            row = self.rows[cell.row()]
+            row.name = cell.text().strip() or row.name
+            with QSignalBlocker(self.table):
+                cell.setText(row.name)
+
+    def add(self, replace=False):
+        idx = self.table.currentRow()
+        if replace and idx < 0:
+            return
+        b = deepcopy(self.window._collect_from_widgets().bundle)
+        name = f"Пачка {len(self.rows)+1}"
+        if b.mode == "rectangular":
+            b.dxf_source = None
+        else:
+            page = self.window.pallet_page
+            if page.dxf_geometry is None:
+                QMessageBox.warning(self, "Заказ", "Сначала импортируйте DXF.")
+                return
+            b.dxf_source = self.window.dxf_path or page.dxf_source_path
+            name = Path(b.dxf_source).stem
+            x, y, X, Y = page.dxf_geometry.bounds
+            b.box_length_mm, b.box_width_mm = X-x, Y-y
+        if replace:
+            self.rows[idx].bundle = b
+        else:
+            self.rows.append(OrderItem(name, 1, b))
+        self.refresh()
+
+    def duplicate(self):
+        idx = self.table.currentRow()
+        if idx >= 0:
+            row = deepcopy(self.rows[idx])
+            row.name += " (копия)"
+            self.rows.append(row)
+            self.refresh()
+
+    def remove(self):
+        idx = self.table.currentRow()
+        if idx >= 0:
+            self.rows.pop(idx)
+            self.refresh()
+
+    def cell(self, i, j, text):
+        cell = QTableWidgetItem(str(text))
+        if j:
+            cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        else:
+            cell.setBackground(QColor(mixed_color(i)))
+            cell.setForeground(QColor("black"))
+        self.table.setItem(i, j, cell)
+
+    def refresh(self):
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(0)
+            self.table.setRowCount(len(self.rows))
+            for i, row in enumerate(self.rows):
+                b = row.bundle
+                self.cell(i, 0, row.name)
+                self.cell(i, 1, Path(b.dxf_source).name if b.dxf_source else "Прямоугольник")
+                self.cell(i, 2, f"{b.box_length_mm:g} × {b.box_width_mm:g} × {b.bundle_height_mm:g}")
+                qty = QSpinBox()
+                qty.setRange(1, 1000000)
+                qty.setValue(row.quantity)
+                qty.valueChanged.connect(partial(self.change_quantity, row))
+                self.table.setCellWidget(i, 3, qty)
+            self.table.setColumnHidden(3, self.auto.isChecked())
+            self.table.setColumnHidden(6, self.auto.isChecked())
+            self.table.resizeColumnsToContents()
+        self.reset_result()
+
+    def change_quantity(self, row, value):
+        row.quantity = value
+        self.reset_result()
+
+    def reset_result(self):
+        self.pallets = []
+        self.selector.setEnabled(False)
+        self.info.setText("Расчёт по габаритам с полной опорой, без чередования A/B.")
+        for i in range(len(self.rows)):
+            for j in range(4, 7):
+                self.cell(i, j, "—")
+        if self.view.drawn_pallet is not None:
+            self.view.clear_layout()
+
+    def calculate(self):
+        if not self.rows:
+            QMessageBox.information(self, "Заказ", "Добавьте хотя бы одну пачку.")
+            return
+        project = deepcopy(self.window._collect_from_widgets())
+
+        def prepare(result, *, control):
+            pallets, remaining = result
+            counts = Counter()
+            for pallet in pallets:
+                control.checkpoint()
+                counts.update(pos.item for pos in pallet)
+            scene = mixed_scene(project, pallets[0], control=control) if pallets else None
+            return scene, counts
+
+        def done(result, reason, prepared):
+            if prepared is None:
+                self.info.setText(reason)
+                return
+            self.reset_result()
+            self.snapshot = project
+            self.pallets, remaining = result
+            scene, counts = prepared
+            with QSignalBlocker(self.selector):
+                self.selector.setMaximum(max(1, len(self.pallets)))
+                self.selector.setValue(1)
+            self.selector.setEnabled(len(self.pallets) > 1)
+            self.info.setText(f"Паллет {len(self.pallets)} · пачек {sum(counts.values())}   {reason}")
+            for i, qty in enumerate(remaining):
+                self.cell(i, 5, counts[i])
+                self.cell(i, 6, qty)
+            if scene:
+                self.display(1, scene)
+
+        self.window.start_calculation("Смешанный заказ", partial(pack, project), done, prepare=prepare)
+
+    def display(self, number, scene):
+        self.view.show_pallet_scene(scene)
+        self.shown = number
+        counts = Counter(pos.item for pos in self.pallets[number-1])
+        for i in range(len(self.rows)):
+            self.cell(i, 4, counts[i])
+
+    def select(self, number):
+        if not self.pallets:
+            return
+
+        def prepare(_, *, control):
+            return mixed_scene(self.snapshot, self.pallets[number-1], control=control)
+
+        def restore():
+            with QSignalBlocker(self.selector):
+                self.selector.setValue(self.shown)
+
+        restore()
+
+        def done(_, reason, scene):
+            self.display(number, scene)
+            restore()
+
+        self.window.start_calculation("Просмотр паллеты", None, done, prepare=prepare)

@@ -172,7 +172,8 @@ class DrawnPallet:
             visible = True
             if number:
                 elevations = batch.origins[:, 2]
-                z = self.scene.pallet_size[2] + (number - 1) * self.scene.bundle_height_mm
+                z = (self.scene.elevations[number - 1] if self.scene.elevations else
+                     self.scene.pallet_size[2] + (number - 1) * self.scene.bundle_height_mm)
                 first = elevations.searchsorted(z)
                 last = elevations.searchsorted(z, side="right")
                 visible = bool(last > first)
@@ -214,10 +215,10 @@ def draw_pallet_scene(plotter, scene):
         if batch.size is not None:
             x, y, z = batch.size
             mesh = pv.Box(bounds=(0, x, 0, y, 0, z))
-            actors = [bundle_actor(points, mesh, "#d5dce3", show_edges=True)]
+            actors = [bundle_actor(points, mesh, batch.color, show_edges=True)]
         else:
             vertices, faces, lines = batch.mesh
-            actors = [bundle_actor(points, pv.PolyData(vertices, faces), "#d5dce3"),
+            actors = [bundle_actor(points, pv.PolyData(vertices, faces), batch.color),
                       bundle_actor(points, pv.PolyData(vertices, lines=lines), "#8795a5")]
         groups.append((batch, points, actors))
 
