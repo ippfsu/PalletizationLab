@@ -109,7 +109,8 @@ class MixedPage(QWidget):
         if replace:
             self.rows[idx].bundle = b
         else:
-            self.rows.append(OrderItem(name, 1, b))
+            defaults = self.window.row_defaults
+            self.rows.append(OrderItem(name, defaults["quantity"], b, defaults["kit"], defaults["per_kit"]))
         self.refresh()
 
     def duplicate(self):
@@ -214,6 +215,7 @@ class MixedPage(QWidget):
         pallets = list(self.pallets) or [[]]
         try:
             dialog = MixedDialog(project, pallets[number-1], self)
+            dialog.repeat.setChecked(self.window.row_defaults["repeat"])
         except Exception as error:
             QMessageBox.warning(self, "Ошибка чтения пачки", str(error))
             return

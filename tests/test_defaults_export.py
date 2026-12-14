@@ -1,0 +1,169 @@
+from pathlib import Path
+import sys
+
+import pytest
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication, QProgressDialog
+
+from gui import defaults
+from gui.truck_export import export_report
+from main import MainWindow
+from optimization.mixed import Placement
+from optimization.truck import LoadedPallet, TruckLayout, optimize_truck
+from tests.test_manual_workspace import wait_for_calculation
+from visualization.truck_report import compose_report, group_pallets, save_report
+
+
+@pytest.fixture
+def app(monkeypatch, tmp_path):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    monkeypatch.setattr(defaults, "settings",
+                        lambda: QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat))
+    return QApplication.instance() or QApplication([])
+
+
+def test_defaults_restart_new_project_and_reset(app, monkeypatch):
+    window = MainWindow()
+    original = window.project.project_id
+
+    def change(dialog):
+        dialog.fields["name"].setText("Смена")
+        dialog.fields["pallet.length_mm"].setValue(1260)
+        dialog.fields["bundle.boxes_per_bundle"].setValue(14)
+        dialog.fields["optimization.objective"].setCurrentIndex(1)
+        dialog.fields["optimization.time_limit_seconds"].setValue(25)
+        dialog.fields["truck.width_mm"].setValue(2300)
+        dialog.fields["mixed.quantity"].setValue(7)
+        dialog.fields["auto_quantity"].setChecked(True)
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(defaults.DefaultsDialog, "exec", change)
+    window.defaults_action.trigger()
+    assert window.pallet_page.pallet_length.value() == 1200
+    assert window.project.project_id == original
+    monkeypatch.setattr("main.QInputDialog.getText", lambda *a, **kw: ("Новый", True))
+    window.new_project()
+    assert window.project.name == "Новый" and window.project.project_id != original
+    assert window.pallet_page.pallet_length.value() == 1260
+    assert window.pallet_page.pallet_preset.currentIndex() == 2
+    window.close()
+    other = MainWindow()
+    assert other.project.name == "Смена"
+    assert other.pallet_page.boxes_count.value() == 14
+    assert other.pallet_page.objective.currentData() == "max_density"
+    assert other.pallet_page.time_limit.value() == 25
+    assert other.truck_page.width.value() == 2300
+    assert other.mixed_page.auto.isChecked()
+    other.mixed_page.add()
+    assert other.project.order[0].quantity == 7
+    dialog = defaults.DefaultsDialog(other.defaults)
+    dialog.populate(defaults.factory())
+    dialog.reject()
+    assert defaults.read_defaults()["name"] == "Смена"
+    dialog.accept()
+    assert defaults.read_defaults() == defaults.factory()
+    other.close()
+
+
+def test_defaults_dxf(app):
+    dialog = defaults.DefaultsDialog(defaults.factory())
+    dialog.fields["bundle.mode"].setCurrentIndex(1)
+    dialog.set_dxf(str(Path(__file__).parent / "fixtures" / "l_shape.dxf"), 0)
+    dialog.accept()
+    window = MainWindow()
+    assert window.pallet_page.dxf_geometry is not None
+    assert window.pallet_page.bundle_mode.currentData() == "dxf_bounds"
+    window.close()
+
+
+def test_loaded_types_ignore_order_and_exclude_unloaded(app, tmp_path):
+    a = Placement(0, 0, 0, 100, False)
+    b = Placement(1, 200, 0, 100, True)
+    c = Placement(1, 200, 0, 100, False)
+    pallets = [[a, b], [c], [b, a], [a, c]]
+    load = LoadedPallet(1200, 800, 900, 20)
+    layout = optimize_truck(length_mm=3600, width_mm=800, height_mm=2000, count=3, pallet=load)
+    result = TruckLayout(layout.placements, 1, 60, layout.area_mm2, 100, numbers=(4, 3, 1))
+    labels, sources = group_pallets(result, pallets)
+    assert labels == [0, 1, 1] and sources == [3, 2]
+    calls = []
+
+    def picture(i):
+        calls.append(i)
+        img = QImage(240, 160, QImage.Format_RGB32)
+        img.fill(0xffcc0000)
+        return img
+
+    image = compose_report("Проверка", (3600, 800, 2000), result, labels, [load, load], picture)
+    assert calls == [0, 1]
+    path = tmp_path / "Загрузка.png"
+    save_report(image, path)
+    assert QImage(str(path)).size() == image.size()
+    assert group_pallets(layout) == ([0, 0, 0], [0])
+
+
+def test_truck_export_after_calculation_and_reset(app, monkeypatch, tmp_path):
+    window = MainWindow()
+    truck = window.truck_page
+    assert not truck.export.isEnabled()
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert truck.export.isEnabled()
+    scenes = []
+
+    def picture(plotter, scene):
+        scenes.append(scene)
+        img = QImage(80, 60, QImage.Format_RGB32)
+        img.fill(0xff00cc00)
+        return img
+
+    class Plotter:
+        def __init__(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("pyvista.Plotter", Plotter)
+    monkeypatch.setattr("gui.truck_export.render_pallet", picture)
+    path = tmp_path / "truck.png"
+    export_report(window, path, QProgressDialog())
+    assert path.is_file() and len(scenes) == 1
+    assert scenes[0].bundle_count == 64
+    truck.height.setValue(100)
+    assert not truck.export.isEnabled() and truck.result is None
+    window.close()
+
+
+def test_mixed_report_uses_actual_loaded_numbers(app, monkeypatch, tmp_path):
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.table.cellWidget(0, 3).setValue(129)
+    page.calculate()
+    wait_for_calculation(window)
+    truck = window.truck_page
+    truck.height.setValue(400)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert truck.result.numbers == (3,)
+    captured = []
+
+    def picture(plotter, scene):
+        captured.append(scene.bundle_count)
+        image = QImage(32, 32, QImage.Format_RGB32)
+        image.fill(0xff889900)
+        return image
+
+    from unittest.mock import MagicMock
+    monkeypatch.setattr("pyvista.Plotter", MagicMock())
+    monkeypatch.setattr("gui.truck_export.render_pallet", picture)
+    export_report(window, tmp_path / "mixed.png", QProgressDialog())
+    assert captured == [1]
+    assert page.selector.value() == 1
+    window.close()

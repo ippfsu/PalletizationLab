@@ -9,6 +9,8 @@ from shapely.geometry import Polygon
 
 from optimization.rectangular import optimize_rectangular
 from optimization.search_control import SearchControl
+from optimization.truck import LoadedPallet, optimize_truck
+from visualization.truck_report import compose_report, render_pallet, save_report
 from visualization.pallet_scene import prepare_pallet_scene
 from visualization.viewport import draw_pallet_scene
 from visualization.view_controls import export_pallet_png, rotate_camera
@@ -80,3 +82,21 @@ def check_pallet_rendering(report):
             report(f"{name}: layer isolation, X/Y/Z rotation and both PNG backgrounds passed.")
         finally:
             plotter.close()
+
+        # Verify the packaged PNG writer with both rectangular and DXF cargo.
+        load = LoadedPallet(1200, 800, layout.total_height_mm, layout.total_boxes)
+        result = optimize_truck(length_mm=2400, width_mm=800, height_mm=2000, count=2, pallet=load)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Загрузка.png"
+            plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
+            try:
+                image = compose_report(name, (2400, 800, 2000), result, [0, 0], [load],
+                                       lambda _: render_pallet(plotter, scene))
+                save_report(image, path)
+            finally:
+                plotter.close()
+            with Image.open(path) as png:
+                crop = png.crop((850, png.height-450, 1250, png.height-120))
+                if np.count_nonzero(np.asarray(crop)[:, :, :3] < 235) < 1000:
+                    raise RuntimeError(f"{name}: truck PNG is missing the 3D load.")
+            report(f"{name}: truck PNG passed.")

@@ -33,6 +33,7 @@ class Viewport(QFrame):
         self._label.setStyleSheet("color:#d7e0e9; font-size:14px; background:transparent;")
         self._layout.addWidget(self._label)
         self.plotter = None
+        self.full_scene = None
         self.drawn_pallet = None
         self.add_controls()
         try:
@@ -131,6 +132,7 @@ class Viewport(QFrame):
 
 
     def clear_layout(self):
+        self.full_scene = None
         self.drawn_pallet = None
         self.controls.setVisible(False)
         if self.plotter is not None:
@@ -140,6 +142,7 @@ class Viewport(QFrame):
             self._label.setText("Схема укладки отсутствует")
 
     def show_pallet_scene(self, scene):
+        self.full_scene = scene
         if self.plotter is None:
             self._label.setText(
                 "3D-отображение требует установленного PyVista/VTK.\n"

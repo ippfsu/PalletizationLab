@@ -201,6 +201,8 @@ class PalletWorkspace(QWidget):
             self.calculate_button.setToolTip("Прямоугольная укладка" if rectangular else "Рассчитать укладку импортированного DXF-контура")
 
     def load_project(self, project):
+        dimensions = project.pallet.length_mm, project.pallet.width_mm
+        self.pallet_preset.setCurrentIndex({(1200, 800): 0, (1200, 1000): 1}.get(dimensions, 2))
         self.pallet_length.setValue(project.pallet.length_mm)
         self.pallet_width.setValue(project.pallet.width_mm)
         self.base_height.setValue(project.pallet.base_height_mm)
@@ -270,6 +272,8 @@ class TruckWorkspace(QWidget):
         self.source.setWordWrap(True)
         layout.addWidget(self.source)
         layout.addWidget(self.calculate)
+        self.export = QPushButton("Экспорт PNG…")
+        layout.addWidget(self.export)
         layout.addStretch(1)
         scene = QWidget()
         scene_layout = QVBoxLayout(scene)
@@ -315,10 +319,14 @@ class TruckWorkspace(QWidget):
                             f"{max(p.height_mm for p in loads):g} мм")
 
     def clear_result(self):
+        self.result = None
+        self.export.setEnabled(False)
         self.plan.draw(self.length.value(), self.width.value())
         self.summary.setText("Загрузка не рассчитана.")
 
     def show_layout(self, result):
+        self.result = result
+        self.export.setEnabled(bool(result.placements))
         self.plan.draw(self.length.value(), self.width.value(), result.placements, result.numbers)
         text = (f"Загружено паллет: {len(result.placements)} · Осталось: {result.remaining}\n"
                 f"Загружено коробок: {result.boxes}\n"

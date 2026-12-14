@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from gui.styles import APP_STYLE
 from gui.calculation_worker import CalculationProgress, CalculationWorker
+from gui.defaults import DefaultsDialog, read_defaults
 from gui.mixed import MixedPage
 from gui.workspace import PalletWorkspace, TruckWorkspace
 from models.project import Project
@@ -30,13 +31,14 @@ from visualization.pallet_scene import prepare_pallet_scene
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.project = Project()
+        self.defaults = read_defaults()
+        self.project = Project.from_dict(self.defaults)
+        self.row_defaults = self.defaults["mixed"]
         self.project_file: Path | None = None
-        self.dxf_path: str | None = None
+        self.dxf_path = self.project.bundle.dxf_source
         self.calculation = None
         self.calculation_dialog = None
         self.close_after_calculation = False
-        self.setWindowTitle("Palletization Lab — Новый проект")
         self.resize(1440, 900)
         self.setMinimumSize(1100, 700)
 
@@ -56,11 +58,26 @@ class MainWindow(QMainWindow):
         self.pallet_page.calculate_button.clicked.connect(self.calculate_pallet)
         self.pallet_page.manual_button.clicked.connect(self.edit_manual_layer)
         self.truck_page.calculate.clicked.connect(self.calculate_truck)
+        self.truck_page.export.clicked.connect(self.export_truck)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
         self.pallet_variants = []
         self.pallet_variant_mode = "rectangular"
         self.statusBar().showMessage("Готово. Автоматическая раскладка выполняется по прямоугольным габаритам.")
         self._load_into_widgets()
+        self._update_title()
+        self._load_default_dxf()
+
+    def _load_default_dxf(self):
+        if self.dxf_path and not self._restore_dxf_geometry():
+            self.project.bundle.dxf_source = self.dxf_path = None
+            self.pallet_page.clear_dxf_geometry()
+            self.statusBar().showMessage("Исходный DXF недоступен. Выберите файл в настройках.")
+
+    def edit_defaults(self):
+        dialog = DefaultsDialog(self.defaults, self)
+        if dialog.exec():
+            self.defaults = dialog.data
+            self.statusBar().showMessage("Умолчания сохранены для новых проектов.")
 
     def _create_actions(self):
         file_menu = self.menuBar().addMenu("Файл")
@@ -77,6 +94,9 @@ class MainWindow(QMainWindow):
         for action in (self.new_action, self.open_action, self.save_action, self.save_as_action):
             file_menu.addAction(action)
         file_menu.addSeparator(); file_menu.addAction(self.exit_action)
+        menu = self.menuBar().addMenu("Настройки")
+        self.defaults_action = menu.addAction("Редактировать умолчания…")
+        self.defaults_action.triggered.connect(self.edit_defaults)
 
     def _create_toolbar(self):
         toolbar = QToolBar("Основные действия")
@@ -98,17 +118,20 @@ class MainWindow(QMainWindow):
         return self.project
 
     def new_project(self):
-        name, accepted = QInputDialog.getText(self, "Новый проект", "Название проекта:", text="Новый проект")
+        name, accepted = QInputDialog.getText(self, "Новый проект", "Название проекта:", text=self.defaults["name"])
         if not accepted:
             return
-        self.project = Project(name=name.strip() or "Новый проект")
+        self.project = Project.from_dict(self.defaults)
+        self.row_defaults = self.defaults["mixed"]
+        self.project.name = name.strip() or self.defaults["name"]
         self.project_file = None
-        self.dxf_path = None
-        self._load_into_widgets()
+        self.dxf_path = self.project.bundle.dxf_source
         self.pallet_page.clear_dxf_geometry()
+        self._load_into_widgets()
         self.clear_pallet_results()
         self._update_title()
         self.statusBar().showMessage("Создан новый проект.")
+        self._load_default_dxf()
 
     def open_project(self):
         start = str(self.project_dialog_directory())
@@ -120,6 +143,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Не удалось открыть проект", str(exc)); return
         self.project = project
+        self.row_defaults = self.defaults["mixed"]
         self.project_file = Path(filename).resolve()
         self.dxf_path = project.bundle.dxf_source if project.bundle.dxf_source else None
         self._load_into_widgets()
@@ -509,6 +533,10 @@ class MainWindow(QMainWindow):
             variant.total_height_mm,
             variant.total_boxes,
         ))
+
+    def export_truck(self):
+        from gui.truck_export import export_dialog
+        export_dialog(self)
 
     def calculate_truck(self):
         pallet = self.truck_page.loaded_pallet
