@@ -88,6 +88,44 @@ def _grid(block, width, height, control):
     return items
 
 
+def _interlocked_rows(zone, blocks, width, height, target, control):
+    """Allow adjacent pair envelopes to overlap along one repeat axis."""
+    for block in blocks:
+        control.checkpoint()
+        parts = [affinity.translate(orient(zone, 90*p.rotated + 180*p.half_turned, p.flipped),
+                                    p.x_mm, p.y_mm) for p in block.items]
+        outline = union_all(parts)
+        points = [pt for part in parts for pt in _anchors(part)]
+        for axis, (span, depth, length, transverse) in enumerate((
+                (width, height, block.width, block.height),
+                (height, width, block.height, block.width))):
+            rows = floor(depth / transverse)
+            if not rows or span <= length:
+                continue
+            # Area bounds the pitch of a periodic strip. At half length
+            # only immediate neighbours can overlap.
+            low = max(length / 2, outline.area / transverse - 1e-8)
+            for pitch in _offsets(points, points, axis, low, min(length, span-length)):
+                control.checkpoint()
+                copies = 1 + floor((span-length) / pitch)
+                count = 2 * copies * rows
+                if count <= target:
+                    break
+                dx, dy = (0, pitch) if axis else (pitch, 0)
+                if not outline.relate_pattern(affinity.translate(outline, dx, dy), "F********"):
+                    continue
+                items = []
+                for j in range(rows):
+                    control.checkpoint()
+                    for i in range(copies):
+                        x, y = (j*transverse, i*pitch) if axis else (i*pitch, j*transverse)
+                        items.extend(replace(p, x_mm=x+p.x_mm, y_mm=y+p.y_mm)
+                                     for p in block.items)
+                yield "Вложенные пары", items
+                target = count
+                break
+
+
 def _layouts(zone, poses, width, height, target, control):
     # A smaller pair can replace a larger pair anywhere inside a rectangular strip.
     pairs = {}
@@ -106,6 +144,7 @@ def _layouts(zone, poses, width, height, target, control):
         if count > target:
             yield "По контуру", _grid(block, width, height, control)
             target = count
+    yield from _interlocked_rows(zone, pairs.values(), width, height, target, control)
     if target <= 2:
         for block in sorted(pairs.values(), key=lambda b: b.width*b.height):
             yield "Компактная пара", list(block.items)
@@ -193,7 +232,8 @@ def _measure(variant, geometry, limit, control):
         for j in tree.query(zone):
             if j < i and not zone.relate_pattern(zones[j], "F********"):
                 # Ignore only floating point slivers at coincident edges.
-                if zone.intersection(zones[j]).area > 1e-8:
+                overlap = zone.intersection(zones[j])
+                if overlap.area > 1e-8 and not overlap.buffer(-1e-8).is_empty:
                     return None
     measured = variant.display_metrics()
     return replace(measured, polygonal=True, fill_percent=100*sum(inside)/pallet.area,

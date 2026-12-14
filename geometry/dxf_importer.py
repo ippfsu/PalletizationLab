@@ -12,6 +12,7 @@ from typing import Iterable
 
 import ezdxf
 from ezdxf import units
+from ezdxf.disassemble import recursive_decompose
 from ezdxf.path import make_path
 from shapely import normalize
 from shapely.geometry import LineString, Point, Polygon
@@ -71,6 +72,7 @@ class DxfImportResult:
     snapped_endpoint_joins: int = 0
     unresolved_endpoint_count: int = 0
     dangle_length_mm: float = 0.0
+    preferred_index: int = 0
 
 
 def _unit_scale(doc) -> tuple[float, list[str]]:
@@ -246,6 +248,39 @@ def _polygon_faces_to_candidates(faces: Iterable[Polygon]) -> list[Polygon]:
     return [p for p in parts if p.area > 1e-8]
 
 
+def _repeated_outline(paths):
+    """Recognize consecutive closed LINE loops without merging shared edges."""
+    from geometry.orientation import orient
+
+    odd, edges, loops = set(), [], []
+    endpoints = {}
+    for coords, _ in paths:
+        if len(coords) != 2:
+            return None
+        ends = [endpoints.setdefault(tuple(round(c, 9) for c in pt), pt) for pt in coords]
+        for pt in ends:
+            odd.symmetric_difference_update([pt])
+        edges.append(LineString(ends))
+        if odd:
+            continue
+        polygons, cuts, dangles, invalid = polygonize_full(edges)
+        if len(polygons.geoms) != 1 or any(not item.is_empty for item in (cuts, dangles, invalid)):
+            return None
+        loops.append(polygons.geoms[0])
+        edges = []
+    if edges or len(loops) < 2:
+        return None
+    first = loops[0]
+    poses = [orient(first, angle, flip) for angle in range(0, 360, 90) for flip in (False, True)]
+    for loop in loops[1:]:
+        local = orient(loop, 0)
+        if not any(local.hausdorff_distance(p) < 1e-7 for p in poses):
+            return None
+    if sum(p.area for p in loops) - unary_union(loops).area > 1e-6:
+        return None
+    return first
+
+
 def import_dxf(
     filename: str | Path,
     *,
@@ -283,7 +318,9 @@ def import_dxf(
     ignored_count = 0
     flatten_source = curve_tolerance_mm / scale
 
-    for entity in doc.modelspace():
+    inserts_only = all(e.dxftype() == "INSERT" for e in doc.modelspace())
+    entities = recursive_decompose(doc.modelspace()) if inserts_only else doc.modelspace()
+    for entity in entities:
         kind = entity.dxftype()
         if kind not in SUPPORTED_TYPES:
             ignored_count += 1
@@ -333,6 +370,17 @@ def import_dxf(
     faces = [g for g in polygons_gc.geoms if isinstance(g, Polygon)]
     candidates_geom = _polygon_faces_to_candidates(faces)
 
+    # Preserve the numbering of existing projects. INSERT-only drawings
+    # previously had no importable geometry, so offer the part first there.
+    repeated = _repeated_outline(paths) if not ignored_count and len(paths) >= 6 else None
+    if repeated is not None and any(repeated.equals_exact(p, 1e-8, normalize=True)
+                                    for p in candidates_geom):
+        repeated = None
+    if repeated is not None:
+        warnings.append("Обнаружены повторяющиеся изделия. Для расчёта выберите отдельную пачку.")
+        if inserts_only:
+            candidates_geom = [repeated]
+
     if joins:
         warnings.append(
             f"Автоматически соединено концов линий: {joins}. Максимальный допуск соединения — {endpoint_tolerance_mm:g} мм."
@@ -360,7 +408,10 @@ def import_dxf(
         warnings.append("Часть линейной геометрии образует некорректные контуры; проверьте исходный DXF.")
 
     candidates: list[DxfCandidate] = []
-    for index, geom in enumerate(sorted(candidates_geom, key=lambda p: p.area, reverse=True), start=1):
+    ordered = sorted(candidates_geom, key=lambda p: p.area, reverse=True)
+    if repeated is not None and not inserts_only:
+        ordered.append(repeated)
+    for index, geom in enumerate(ordered, start=1):
         if not geom.is_valid:
             warnings.append(f"Кандидат {index} имеет некорректную геометрию: {explain_validity(geom)}")
             continue
@@ -389,6 +440,7 @@ def import_dxf(
     return DxfImportResult(
         source_path=str(path),
         candidates=candidates,
+        preferred_index=len(candidates)-1 if repeated is not None else 0,
         warnings=warnings,
         entity_count=entity_count,
         ignored_entity_count=ignored_count,

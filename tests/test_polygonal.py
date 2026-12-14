@@ -138,3 +138,48 @@ def test_nfp_finds_pair_without_vertex_sampler(monkeypatch):
     best = solve(shape, 4, 4)[0]
     assert best.total_bundles == 2
     assert best.name != "С дозаполнением"
+
+
+@pytest.mark.parametrize("blocks", [True, False], ids=["P-blocks", "T-lines"])
+def test_eight_interlocking_pieces(tmp_path, blocks):
+    import ezdxf
+    from shapely import affinity
+
+    if blocks:
+        height = 133 + 181/240
+        shape = Polygon([(0, 0), (0, 111), (54, 111), (54, 39),
+                         (111, 39), (111, height), (154, height), (154, 0)])
+        pitch, row, shift, w = 197, 150, 43, 394
+    else:
+        height = 111
+        shape = Polygon([(0, 72), (0, 111), (141, 111), (141, 72),
+                         (111, 72), (111, 0), (57, 0), (57, 72)])
+        pitch, row, shift, w = 195, 111, 84, 420
+    doc = ezdxf.new()
+    doc.units = 4
+    expected = []
+    for y in (0, row):
+        for x in (0, pitch):
+            for angle, dx, dy in [(0, shift, 0), (180, 0, row-height)]:
+                piece = affinity.translate(affinity.rotate(shape, angle), x+dx, y+dy)
+                expected.append(piece)
+                target = doc.modelspace()
+                if blocks:
+                    name = f"piece{len(expected)}"
+                    target.add_blockref(name, (0, 0))
+                    target = doc.blocks.new(name)
+                coords = list(piece.exterior.coords)
+                for start, end in zip(coords, coords[1:]):
+                    target.add_line(start, end)
+    path = tmp_path / "layout.dxf"
+    doc.saveas(path)
+    imported = import_dxf(path)
+    source = imported.candidates[imported.preferred_index].geometry
+    assert source.area == pytest.approx(shape.area)
+    best = solve(source, w, row*2)[0]
+    assert best.total_bundles == 8
+    for p in best.placements:
+        actual = place_dxf_profile(source, p, *best.display_offset())
+        match = min(expected, key=actual.hausdorff_distance)
+        assert actual.hausdorff_distance(match) < 1e-7
+        expected.remove(match)

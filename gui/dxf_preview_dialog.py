@@ -54,9 +54,11 @@ class PolygonPreview(QGraphicsView):
 
 
 class DxfPreviewDialog(QDialog):
-    def __init__(self, result: DxfImportResult, selected_index: int = 0, parent=None):
+    def __init__(self, result: DxfImportResult, selected_index: int | None = None, parent=None):
         super().__init__(parent)
         self.result = result
+        if selected_index is None:
+            selected_index = result.preferred_index
         self.selected_index = max(0, min(selected_index, len(result.candidates) - 1))
         self.setWindowTitle("Проверка геометрии DXF")
         self.resize(900, 680)
