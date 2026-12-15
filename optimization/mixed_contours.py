@@ -251,6 +251,7 @@ def _pair_grid(search):
     """Find a compact repeating pair by aligning vertices of two exclusion zones."""
     best = None
     most = 0
+    footprint = float("inf")
     checks = 0
     for a in search.poses[0]:
         _, _, ax, ay = a.zone.bounds
@@ -270,10 +271,11 @@ def _pair_grid(search):
                     continue
                 nx = floor((search.width+1e-8)/w)
                 ny = floor((search.depth+1e-8)/h)
-                if nx*ny > most:
+                if nx*ny > most or (nx*ny == most > 0 and w*h < footprint-1e-8):
                     candidates.append((-nx*ny, w*h, x, y, nx, ny, w, h))
             for negative_count, _, x, y, nx, ny, w, h in sorted(candidates):
-                if -negative_count <= most or checks >= 256:
+                if checks >= 256 or -negative_count < most or (
+                        -negative_count == most and w*h >= footprint-1e-8):
                     break
                 checks += 1
                 search.control.checkpoint()
@@ -281,12 +283,70 @@ def _pair_grid(search):
                 if a.zone.intersection(shifted).area > 1e-8:
                     continue
                 most = nx*ny
+                footprint = w*h
                 best = (nx, ny, w, h, (replace(a.pose, x=max(0, -x), y=max(0, -y)),
                                       replace(b.pose, x=max(0, x), y=max(0, y))))
-                if (most+1)*area > search.width*search.depth + 1e-8:
+                if footprint <= area+1e-8 and (most+1)*area > search.width*search.depth + 1e-8:
                     return best
                 break
     return best
+
+
+def _edge_slots(search, grid):
+    """Try both assignments of the free corner. Never share space between strips."""
+    nx, ny, w, h, poses = grid
+    width, depth = nx*w, ny*h
+    right, top = search.width-width, search.depth-depth
+    if max(right, top) < 1e-8:
+        return
+
+    # Rotate the entire pair about its cell, preserving physical flips.
+    turned = []
+    for pose in poses:
+        b = search.project.order[pose.item].bundle
+        height = b.box_length_mm if pose.rotated else b.box_width_mm
+        angle = (int(pose.rotated) + 2*int(pose.half_turned) + 1) % 4
+        turned.append(replace(pose, x=h-pose.y-height, y=pose.x,
+                              rotated=bool(angle % 2), half_turned=angle >= 2))
+    patterns = [(h, w, turned)]
+    if not search.project.order[0].kit:
+        for options in search.poses:
+            for option in options:
+                _, _, a, b = option.zone.bounds
+                if not any((a, b, option.pose.item) == (u, v, group[0].item)
+                           for u, v, group in patterns if len(group) == 1):
+                    patterns.append((a, b, [option.pose]))
+
+    def fits(length, breadth):
+        choices = {}
+        for a, b, group in patterns:
+            cols = floor((length+1e-8)/a)
+            rows = floor((breadth+1e-8)/b)
+            key = tuple(p.item for p in group)
+            if cols*rows > choices.get(key, (0,))[0]:
+                choices[key] = (cols*rows, cols, a, b, group)
+        return list(choices.values()) or [(0, 0, 0, 0, ())]
+
+    seen = set()
+    for side_depth, top_width in ((depth, search.width), (search.depth, width)):
+        for side in fits(right, side_depth):
+            for upper in fits(top_width, top):
+                counts = [0, 0]
+                for count, _, _, _, group in (side, upper):
+                    for pose in group:
+                        counts[pose.item] += count
+                if not any(counts) or tuple(counts) in seen:
+                    continue
+                seen.add(tuple(counts))
+                extra = [[], []]
+                for (count, cols, a, b, group), x, y in ((side, width, 0), (upper, 0, depth)):
+                    for k in range(count):
+                        if k % 256 == 0:
+                            search.control.checkpoint()
+                        row, col = divmod(k, cols)
+                        for pose in group:
+                            extra[pose.item].append(replace(pose, x=x+col*a+pose.x, y=y+row*b+pose.y))
+                yield extra
 
 
 def _paired_layers(search):
@@ -305,28 +365,52 @@ def _paired_layers(search):
     grid = _pair_grid(search)
     if grid is None:
         return
+    best = _repeat_grid(search, grid, ((), ()))
+    for extra in _edge_slots(search, grid):
+        candidate = _repeat_grid(search, grid, extra)
+        if search.score(*candidate) > search.score(*best):
+            best = candidate
+    return best
+
+
+def _repeat_grid(search, grid, extra):
+    project = search.project
+    a, b = project.order
     nx, ny, w, h, poses = grid
+    sizes = [nx*ny + len(slots) for slots in extra]
     p = project.pallet
-    dx = (p.length_mm - nx*w)/2
-    dy = (p.width_mm - ny*h)/2
     # Keep both members of a kit together, even with different bundle heights.
     capacities = [min(search.capacity)]*2 if a.kit else search.capacity
-    remaining = ([nx*ny*c for c in capacities] if project.auto_quantity
+    remaining = ([sizes[i]*c for i, c in enumerate(capacities)] if project.auto_quantity
                  else [a.quantity, b.quantity])
     pallets = []
     while any(remaining):
         pallet = []
         for i, pose in enumerate(poses):
-            count = min(remaining[i], nx*ny*capacities[i])
+            count = min(remaining[i], sizes[i]*capacities[i])
             for k in range(count):
                 if k % 256 == 0:
                     search.control.checkpoint()
-                level, cell = divmod(k, nx*ny)
-                row, col = divmod(cell, nx)
-                pallet.append(replace(pose, x=dx+col*w+pose.x, y=dy+row*h+pose.y,
-                                      z=pose.z+level*search.heights[i]))
+                level, cell = divmod(k, sizes[i])
+                if cell < nx*ny:
+                    row, col = divmod(cell, nx)
+                    slot = replace(pose, x=col*w+pose.x, y=row*h+pose.y)
+                else:
+                    slot = extra[i][cell-nx*ny]
+                pallet.append(replace(slot, z=pose.z+level*search.heights[i]))
             remaining[i] -= count
-        pallets.append(sorted(pallet, key=lambda pos: pos.z))
+        # Centre the actual occupied bounds, including the partial final pallet.
+        xmax = ymax = 0
+        for pos in pallet:
+            bundle = project.order[pos.item].bundle
+            length, width = bundle.box_length_mm, bundle.box_width_mm
+            if pos.rotated:
+                length, width = width, length
+            xmax, ymax = max(xmax, pos.x+length), max(ymax, pos.y+width)
+        dx = (p.length_mm-xmax-min(pos.x for pos in pallet))/2
+        dy = (p.width_mm-ymax-min(pos.y for pos in pallet))/2
+        pallets.append([replace(pos, x=pos.x+dx, y=pos.y+dy)
+                        for pos in sorted(pallet, key=lambda pos: pos.z)])
     return pallets, [a.quantity, b.quantity] if project.auto_quantity else remaining
 
 

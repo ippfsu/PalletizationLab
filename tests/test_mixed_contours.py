@@ -185,3 +185,29 @@ def test_paired_kit_respects_single_layer_and_short_last_pallet(tmp_path):
     pallets, _ = pack(project, control=SearchControl())
     assert len(pallets) == 1
     assert Counter(p.item for p in pallets[0]) == {0: 64, 1: 64}
+
+
+@pytest.mark.parametrize("length,width", [(1150, 800), (800, 1150)])
+@pytest.mark.parametrize("counts,kit", [((122, 122), 1), ((64, 56), 0)])
+def test_free_edge_accepts_rotated_pairs_or_single_positions(tmp_path, length, width, counts, kit):
+    project = complementary_order(tmp_path, counts[0])
+    project.pallet.length_mm = length
+    project.pallet.width_mm = width
+    project.order[1].quantity = counts[1]
+    for row in project.order:
+        row.kit = kit
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    pallet = pallets[0]
+    assert Counter(pos.item for pos in pallet) == dict(enumerate(counts))
+    layer = MixedLayer(project, pallet)
+    assert len(layer.groups) == (2 if kit else 1)
+    for pieces in layer.groups.values():
+        shapes = [layer.profile(piece) for piece in pieces]
+        merged = union_all(shapes)
+        assert merged.area == pytest.approx(sum(shape.area for shape in shapes))
+        assert layer.pallet.covers(merged)
+        if kit:
+            assert Counter(piece.item for piece in pieces) == {0: 61, 1: 61}
+    if kit:
+        assert MaterialSupport(project, SearchControl()).minimum(pallet)[0] == pytest.approx(1)
