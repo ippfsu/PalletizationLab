@@ -1,0 +1,111 @@
+from collections import Counter
+
+import pytest
+from shapely import union_all
+
+from models.mixed_manual import MixedLayer
+from models.project import PalletSettings, Project
+from optimization.mixed import pack, repeat_layer
+from optimization.mixed_support import MaterialSupport
+from optimization.search_control import SearchControl
+from tests.test_dxf_importer import save_dxf
+from tests.test_mixed import item
+from visualization.pallet_scene import mixed_scene
+
+
+def profile(folder, points, count=1, height=100):
+    folder.mkdir()
+    path = save_dxf(folder, lambda m: m.add_lwpolyline(points, close=True))
+    row = item(max(x for x, y in points), max(y for x, y in points), height, count)
+    row.bundle.mode = "dxf_bounds"
+    row.bundle.dxf_source = str(path)
+    return row
+
+
+def test_open_notch_and_rectangle_with_different_heights(tmp_path):
+    base = profile(tmp_path/'base', [(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)], 2)
+    small = item(60, 60, 50, 4)
+    base.kit = small.kit = 1
+    small.per_kit = 2
+    project = Project(pallet=PalletSettings(100, 100, 10, 210), order=[base, small])
+    for auto in (False, True):
+        project.auto_quantity = auto
+        pallets, rest = pack(project, control=SearchControl())
+        assert len(pallets) == 1
+        if not auto:
+            assert rest == [0, 0]
+        assert Counter(p.item for p in pallets[0]) == {0: 2, 1: 4}
+        assert MaterialSupport(project, SearchControl()).minimum(pallets[0])[0] == 1
+        layer = MixedLayer(project, pallets[0])
+        assert not layer.warnings()
+        assert union_all([layer.profile(p) for p in layer.placements]).area == pytest.approx(10000)
+    project.auto_quantity = False
+    small.quantity = 3
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [1, 1] and len(pallets[0]) == 3
+
+
+def test_two_different_dxf_interlock_and_manual_repeat(tmp_path):
+    left = profile(tmp_path/'left', [(0, 0), (90, 0), (40, 100), (0, 100)])
+    right = profile(tmp_path/'right', [(0, 0), (60, 0), (10, 100), (0, 100)])
+    project = Project(pallet=PalletSettings(100, 100, 0, 100), order=[left, right])
+    for order in ([left, right], [right, left]):
+        project.order = order
+        pallets, rest = pack(project, control=SearchControl())
+        assert len(pallets) == 1 and rest == [0, 0]
+        assert any(p.half_turned or p.flipped for p in pallets[0])
+        layer = MixedLayer(project, pallets[0])
+        assert not layer.warnings()
+        assert layer.positions() == pallets[0]
+        assert mixed_scene(project, pallets[0], control=SearchControl()).bundle_count == 2
+        repeated, rest = repeat_layer(project, layer.placements, control=SearchControl())
+        assert repeated == pallets and not any(rest)
+
+
+def test_closed_hole_is_unavailable(tmp_path):
+    def draw(m):
+        for a, b in [(0, 100), (20, 80)]:
+            m.add_lwpolyline([(a, a), (b, a), (b, b), (a, b)], close=True)
+    ring = item(100, 100, 100, 1)
+    ring.bundle.mode = "dxf_bounds"
+    ring.bundle.dxf_source = str(save_dxf(tmp_path, draw))
+    project = Project(pallet=PalletSettings(100, 100, 0, 100), order=[ring, item(50, 50, 100, 1)])
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 2 and not any(rest)
+    for row in project.order:
+        row.kit = 1
+    assert pack(project, control=SearchControl()) == ([], [1, 1])
+    from models.mixed_manual import Piece
+    manual = MixedLayer(project, [])
+    manual.placements.extend([Piece(0, 0), Piece(25, 25, item=1)])
+    assert manual.inside_hole(True)
+    manual.placements.pop()
+    manual.z = 100
+    manual.placements.append(Piece(25, 25, item=1))
+    assert not manual.inside_hole(False)
+
+
+def test_open_u_notch_and_separate_groups(tmp_path):
+    base = profile(tmp_path/'u', [(0, 0), (120, 0), (120, 90), (100, 90), (100, 30),
+                                  (20, 30), (20, 90), (0, 90)])
+    small = item(60, 80, 100, 1)
+    project = Project(pallet=PalletSettings(120, 90, 0, 100), order=[base, small])
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 1 and not any(rest)
+    assert not MixedLayer(project, pallets[0]).warnings()
+    small.group = 2
+    assert len(pack(project, control=SearchControl())[0]) == 2
+
+
+def test_flip_only_when_enabled(tmp_path):
+    left = profile(tmp_path/'left', [(0, 0), (90, 0), (40, 100), (0, 100)])
+    right = profile(tmp_path/'right', [(0, 0), (10, 0), (60, 100), (0, 100)])
+    project = Project(pallet=PalletSettings(100, 100, 0, 100), order=[left, right])
+    left.bundle.mirror_enabled = right.bundle.mirror_enabled = False
+    assert len(pack(project, control=SearchControl())[0]) == 2
+    right.bundle.mirror_enabled = True
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 1 and not any(rest)
+    assert any(p.item == 1 and p.flipped for p in pallets[0])
+    layer = MixedLayer(project, pallets[0])
+    assert not layer.warnings() and layer.positions() == pallets[0]

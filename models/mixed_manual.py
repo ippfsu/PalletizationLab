@@ -1,8 +1,9 @@
 """Editable levels for a single mixed pallet, in pallet coordinates."""
 from dataclasses import dataclass
 
-from shapely import STRtree, affinity, box, union_all
+from shapely import Polygon, STRtree, affinity, box, union_all
 
+from geometry.orientation import orient
 from geometry.dxf_importer import import_dxf
 from models.manual_layer import ManualPlacement
 from optimization.mixed import Placement
@@ -11,6 +12,8 @@ from optimization.mixed import Placement
 @dataclass(frozen=True)
 class Piece(ManualPlacement):
     item: int = 0
+    half_turned: bool = False
+    flipped: bool = False
 
 
 class MixedLayer:
@@ -25,7 +28,8 @@ class MixedLayer:
         self.shapes = {}
         self.previous_tops = {}
         for pos in positions:
-            self.groups.setdefault(pos.z, []).append(Piece(pos.x, pos.y, pos.rotated, pos.item))
+            self.groups.setdefault(pos.z, []).append(Piece(pos.x, pos.y, pos.rotated, pos.item,
+                                                          pos.half_turned, pos.flipped))
 
     @property
     def placements(self):
@@ -40,7 +44,8 @@ class MixedLayer:
         return sum(bool(group) for group in self.groups.values())
 
     def positions(self):
-        return [Placement(piece.item, piece.x_mm, piece.y_mm, z, piece.rotated)
+        return [Placement(piece.item, piece.x_mm, piece.y_mm, z, piece.rotated,
+                          piece.half_turned, piece.flipped)
                 for z in sorted(self.groups) for piece in self.groups[z]]
 
     def top(self, z, piece):
@@ -55,17 +60,15 @@ class MixedLayer:
         return sorted(heights)
 
     def profile(self, piece):
-        key = piece.item, piece.rotated
+        key = piece.item, piece.rotated, piece.half_turned, piece.flipped
         if key not in self.shapes:
             b = self.project.order[piece.item].bundle
             if b.mode == "rectangular":
                 shape = box(0, 0, b.box_length_mm, b.box_width_mm)
             else:
                 shape = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index].geometry
-            if piece.rotated:
-                shape = affinity.rotate(shape, 90, origin=(0, 0))
-            x, y, *_ = shape.bounds
-            self.shapes[key] = affinity.translate(shape, -x, -y)
+            angle = 90 * piece.rotated + 180 * piece.half_turned
+            self.shapes[key] = orient(shape, angle, piece.flipped)
         return affinity.translate(self.shapes[key], piece.x_mm, piece.y_mm)
 
     def context(self):
@@ -74,6 +77,23 @@ class MixedLayer:
                 for piece in group:
                     if self.top(z, piece) >= self.z:
                         yield self.profile(piece)
+
+    def inside_hole(self, repeat):
+        """Check closed holes at overlapping elevations, including across edited levels."""
+        levels = {self.z: self.placements} if repeat else self.groups
+        pieces = [(z, self.top(z, p), self.profile(p)) for z, group in levels.items() for p in group]
+        holes = [(i, Polygon(ring)) for i, (_, _, shape) in enumerate(pieces)
+                 for ring in shape.interiors]
+        if not holes:
+            return False
+        tree = STRtree([shape for _, _, shape in pieces])
+        for i, hole in holes:
+            z, top, _ = pieces[i]
+            for j in tree.query(hole):
+                other_z, other_top, shape = pieces[j]
+                if i != j and z < other_top and other_z < top and hole.covers(shape):
+                    return True
+        return False
 
     def warnings(self):
         p = self.project.pallet

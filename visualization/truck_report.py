@@ -18,7 +18,8 @@ def group_pallets(result, pallets=None, loads=None):
         source = result.numbers[slot]-1 if result.numbers else 0
         key = ()
         if pallets is not None:
-            key = tuple(sorted((p.item, p.x, p.y, p.z, p.rotated) for p in pallets[source]))
+            key = tuple(sorted((p.item, p.x, p.y, p.z, p.rotated, p.half_turned, p.flipped)
+                               for p in pallets[source]))
         if loads:
             key = (key, loads[source].boxes)
         if key not in indices:

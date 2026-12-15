@@ -15,7 +15,8 @@ class MaterialSupport:
 
     def shape(self, pos):
         self.control.checkpoint()
-        return self.profiles.profile(Piece(pos.x, pos.y, pos.rotated, pos.item))
+        return self.profiles.profile(Piece(pos.x, pos.y, pos.rotated, pos.item,
+                                           pos.half_turned, pos.flipped))
 
     def top(self, pos):
         return round(pos.z + self.rows[pos.item].bundle.bundle_height_mm, 9)

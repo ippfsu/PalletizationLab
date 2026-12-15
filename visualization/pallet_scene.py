@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 
 import numpy as np
-from shapely import affinity
 
 from geometry.orientation import orient
 from visualization.polygon_mesh import polygon_prism_mesh_data
@@ -113,9 +112,9 @@ def mixed_scene(project, placements, *, control):
     for n, pos in enumerate(placements):
         if n % 256 == 0:
             control.checkpoint()
-        groups.setdefault((pos.item, pos.rotated), []).append((pos.x, pos.y, pos.z))
+        groups.setdefault((pos.item, pos.rotated, pos.half_turned, pos.flipped), []).append((pos.x, pos.y, pos.z))
     batches = []
-    for n, ((i, rotated), points) in enumerate(groups.items()):
+    for n, ((i, rotated, half_turned, flipped), points) in enumerate(groups.items()):
         control.progress(n*100//len(groups), "Подготовка смешанного груза")
         b = project.order[i].bundle
         xy = b.box_length_mm, b.box_width_mm
@@ -127,11 +126,8 @@ def mixed_scene(project, placements, *, control):
             candidate = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index]
             if not np.allclose(xy, (candidate.length_mm, candidate.width_mm), rtol=0, atol=1e-6):
                 raise ValueError(f"Изменились габариты DXF для {project.order[i].name}")
-            shape = candidate.geometry
-            if rotated:
-                shape = affinity.rotate(shape, 90, origin=(0, 0))
-            x, y, *_ = shape.bounds
-            mesh = polygon_prism_mesh_data(affinity.translate(shape, -x, -y), 0,
+            shape = orient(candidate.geometry, 90 * rotated + 180 * half_turned, flipped)
+            mesh = polygon_prism_mesh_data(shape, 0,
                                            b.bundle_height_mm, checkpoint=control.checkpoint)
             batch = BundleInstances(origins, mesh=mesh, color=mixed_color(i))
         batches.append(batch)

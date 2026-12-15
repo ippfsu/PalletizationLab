@@ -1,0 +1,203 @@
+"""Alternative mixed layout: nest column footprints, repeat each on its own material."""
+from dataclasses import dataclass, replace
+from math import floor
+
+from shapely import Polygon, affinity, box
+
+from geometry.dxf_importer import import_dxf
+from geometry.orientation import orient
+from models.kits import requirements
+from optimization.mixed import Placement
+from optimization.search_control import SearchStopped
+
+
+@dataclass(frozen=True)
+class Column:
+    pose: Placement
+    zone: Polygon
+    count: int
+
+
+def _vertices(zone):
+    # Limit only the source of candidate translations. Test the original boundary.
+    points = list(zone.exterior.coords)[:-1]
+    if len(points) > 24:
+        points = [points[i*len(points)//24] for i in range(24)]
+    return points
+
+
+def _options(row, i, z, files):
+    b = row.bundle
+    shape = box(0, 0, b.box_length_mm, b.box_width_mm)
+    if b.mode != "rectangular":
+        if b.dxf_source not in files:
+            files[b.dxf_source] = import_dxf(b.dxf_source).candidates
+        candidate = files[b.dxf_source][b.dxf_candidate_index]
+        if (abs(candidate.length_mm-b.box_length_mm) > 1e-6 or
+                abs(candidate.width_mm-b.box_width_mm) > 1e-6):
+            raise ValueError(f"Изменились габариты DXF для {row.name}")
+        shape = candidate.geometry
+    options = []
+    for flip in ([False, True] if b.mode != "rectangular" and b.mirror_enabled else [False]):
+        for angle in range(0, 360, 90):
+            material = orient(shape, angle, flip)
+            # A closed hole never creates an available place for another column.
+            zone = Polygon(material.exterior)
+            if any(zone.equals(old.zone) for old in options):
+                continue
+            pose = Placement(i, 0, 0, z, bool(angle % 180), angle >= 180, flip)
+            options.append(Column(pose, zone, 0))
+    return options, shape.area * b.bundle_height_mm
+
+
+def _contacts(zone, columns, width, depth):
+    _, _, w, h = zone.bounds
+    xmax, ymax = width-w, depth-h
+    if min(xmax, ymax) < -1e-8:
+        return []
+    points = {(0., 0.), (xmax, 0.), (0., ymax), (xmax, ymax)}
+    vertices = _vertices(zone)
+    for col in columns:
+        a, b, c, d = col.zone.bounds
+        points.update(((c, b), (a, d), (a-w, b), (a, b-h), (c, 0.), (0., d)))
+        for x, y in _vertices(col.zone):
+            for u, v in vertices:
+                points.add((x-u, y-v))
+    return sorted(((x, y) for x, y in points if -1e-8 <= x <= xmax+1e-8
+                   and -1e-8 <= y <= ymax+1e-8), key=lambda pt: (pt[1], pt[0]))
+
+
+class _BudgetReached(Exception):
+    pass
+
+
+class _Search:
+    def __init__(self, project, control):
+        self.control = control
+        self.project = project
+        p = project.pallet
+        self.width = p.length_mm + 2*p.max_overhang_mm
+        self.depth = p.width_mm + 2*p.max_overhang_mm
+        self.heights = [r.bundle.bundle_height_mm for r in project.order]
+        self.capacity = [floor((p.max_total_height_mm-p.base_height_mm+1e-8)/h)
+                         for h in self.heights]
+        self.poses, self.volumes = [], []
+        files = {}
+        for i, row in enumerate(project.order):
+            control.checkpoint()
+            poses, volume = _options(row, i, p.base_height_mm, files)
+            self.poses.append(poses)
+            self.volumes.append(volume)
+        self.groups = list(requirements(project).values())
+        self.groups.extend({i: 1} for i, row in enumerate(project.order) if not row.kit)
+        self.checks = 0
+
+    def place(self, i, columns, seed):
+        if len(columns) >= 96:
+            raise _BudgetReached
+        free = self.width*self.depth - sum(c.zone.area for c in columns)
+        if self.poses[i][0].zone.area > free + 1e-7:
+            return None
+        poses = self.poses[i]
+        if not columns:
+            seed %= len(poses)
+            poses = poses[seed:] + poses[:seed]
+        for option in poses:
+            self.control.checkpoint()
+            for x, y in _contacts(option.zone, columns, self.width, self.depth):
+                self.checks += 1
+                if self.checks > 4000:
+                    raise _BudgetReached
+                self.control.checkpoint()
+                zone = affinity.translate(option.zone, x, y)
+                if all(not zone.intersects(c.zone) or zone.intersection(c.zone).area <= 1e-8
+                       for c in columns):
+                    return Column(replace(option.pose, x=x, y=y), zone, 0)
+        return None
+
+    def fill(self, columns, i, need, seed):
+        if self.capacity[i] <= 0:
+            return False
+        for k, col in enumerate(columns):
+            if col.pose.item == i:
+                take = min(need, self.capacity[i]-col.count)
+                columns[k] = replace(col, count=col.count+take)
+                need -= take
+                if not need:
+                    return True
+        while need:
+            col = self.place(i, columns, seed)
+            if col is None:
+                return False
+            take = min(need, self.capacity[i])
+            columns.append(replace(col, count=take))
+            need -= take
+        return True
+
+    def expand(self, columns):
+        p = self.project.pallet
+        dx = (p.length_mm-max(c.zone.bounds[2] for c in columns)-min(c.pose.x for c in columns))/2
+        dy = (p.width_mm-max(c.zone.bounds[3] for c in columns)-min(c.pose.y for c in columns))/2
+        items = []
+        for col in columns:
+            pos = col.pose
+            for level in range(col.count):
+                self.control.checkpoint()
+                items.append(replace(pos, x=pos.x+dx, y=pos.y+dy,
+                                     z=pos.z+level*self.heights[pos.item]))
+        return sorted(items, key=lambda pos: pos.z)
+
+    def run(self, seed, reverse):
+        auto = self.project.auto_quantity
+        remaining = [row.quantity for row in self.project.order]
+        pallets = []
+        groups = sorted(self.groups, key=lambda g: sum(self.volumes[i]*n for i, n in g.items()),
+                        reverse=not reverse)
+        while True:
+            columns = []
+            for group in groups:
+                ids = sorted(group, key=lambda i: self.volumes[i], reverse=not reverse)
+                while auto or all(remaining[i] >= group[i] for i in ids):
+                    self.control.checkpoint()
+                    trial = columns.copy()
+                    if not all(self.fill(trial, i, group[i], seed) for i in ids):
+                        break
+                    # Commit only a complete kit, including its proportions.
+                    columns = trial
+                    if not auto:
+                        for i in ids:
+                            remaining[i] -= group[i]
+            if not columns:
+                break
+            pallets.append(self.expand(columns))
+            if auto or not any(remaining):
+                break
+        return pallets, remaining
+
+    def score(self, pallets, rest):
+        if self.project.auto_quantity:
+            return (round(sum(self.volumes[p.item] for layer in pallets for p in layer), 5),)
+        heights = [max(p.z+self.heights[p.item] for p in layer) for layer in pallets]
+        return -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
+
+
+def compare_columns(project, pallets, rest, control):
+    """Keep the original feasible plan when the bounded alternative cannot improve it."""
+    if control.stop_reason:
+        return pallets, rest
+    try:
+        search = _Search(project, control)
+        best = search.score(pallets, rest)
+        for seed in range(max(map(len, search.poses))):
+            for reverse in (False, True):
+                candidate = search.run(seed, reverse)
+                score = search.score(*candidate)
+                if score > best:
+                    best = score
+                    pallets, rest = candidate
+    except _BudgetReached:
+        pass
+    except SearchStopped:
+        if control.cancelled:
+            raise
+    return pallets, rest

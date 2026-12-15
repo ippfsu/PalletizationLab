@@ -74,7 +74,10 @@ class MixedDialog(ManualLayerDialog):
         conflict = len({self.layer.project.order[p.item].group for p in pieces}) > 1
         if conflict:
             text += " На паллете разрешена только одна группа."
-        self.apply_button.setEnabled(not unbalanced and not conflict)
+        inside = self.layer.inside_hole(self.repeat.isChecked() and bool(self.layer.placements))
+        if inside:
+            text += " Переместите пачку из замкнутого отверстия."
+        self.apply_button.setEnabled(not unbalanced and not conflict and not inside)
         self.repeat_note.setText(text)
 
     def update_levels(self):
@@ -103,7 +106,8 @@ class MixedDialog(ManualLayerDialog):
     def duplicate(self):
         piece = self.layer.placements[self.selected]
         self.types.setCurrentIndex(piece.item)
-        self.start_placement(piece.rotated)
+        self.pending = piece
+        self.status.setText("Щёлкните в точке нижнего левого угла копии.")
 
     def context_bounds(self):
         return (shape.bounds for shape in self.layer.context())

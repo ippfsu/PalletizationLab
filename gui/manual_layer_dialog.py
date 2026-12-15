@@ -188,8 +188,11 @@ class ManualLayerDialog(QDialog):
         current = self.layer.placements[self.selected]
         x0, y0, x1, y1 = self.layer.profile(current).bounds
         shift = ((x1 - x0) - (y1 - y0)) / 2
-        self.apply_placement(replace(current, x_mm=current.x_mm + shift, y_mm=current.y_mm - shift,
-                                     rotated=not current.rotated), self.selected)
+        turned = replace(current, x_mm=current.x_mm + shift, y_mm=current.y_mm - shift,
+                         rotated=not current.rotated)
+        if current.rotated and hasattr(current, "half_turned"):
+            turned = replace(turned, half_turned=not current.half_turned)
+        self.apply_placement(turned, self.selected)
 
     def remove(self):
         self.pending = None

@@ -15,6 +15,8 @@ class Placement:
     y: float
     z: float
     rotated: bool
+    half_turned: bool = False
+    flipped: bool = False
 
 
 def _join(rectangles, vertical, control):
@@ -98,6 +100,9 @@ def pack(project, *, control, template=()):
         subset = replace(project, order=[project.order[i] for i in ids])
         layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
         result, rest = _pack_group(subset, control=control, template=layer)
+        if not layer and len(ids) > 1 and any(r.bundle.mode != "rectangular" for r in subset.order):
+            from optimization.mixed_contours import compare_columns
+            result, rest = compare_columns(subset, result, rest, control)
         for pallet in result:
             pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
         for i, qty in zip(ids, rest):
@@ -450,7 +455,8 @@ def _columns(template, pending, needed, sizes, scale, root, base, limit, control
             z = base + level*h
             if not pending[i] or (level and z+h > limit):
                 continue
-            current.append(Placement(i, piece.x_mm, piece.y_mm, z/scale, piece.rotated))
+            current.append(Placement(i, piece.x_mm, piece.y_mm, z/scale, piece.rotated,
+                                     piece.half_turned, piece.flipped))
             pending[i] -= 1
             needed[i] = max(0, needed[i]-1)
             tops[index] = z+h
