@@ -6,6 +6,8 @@ shows the detected candidates and diagnostics before the user accepts one.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -281,6 +283,19 @@ def _repeated_outline(paths):
     return first
 
 
+_job_files = ContextVar("dxf_job_files", default=None)
+
+
+@contextmanager
+def calculation_files():
+    """Use one read-only snapshot per DXF for a single background calculation."""
+    token = _job_files.set({})
+    try:
+        yield
+    finally:
+        _job_files.reset(token)
+
+
 def import_dxf(
     filename: str | Path,
     *,
@@ -293,6 +308,17 @@ def import_dxf(
     maximum chord-deviation parameter of 0.1 mm by default. Endpoints of
     different open entities are joined only when their gap is <= 1 mm.
     """
+    cache = _job_files.get()
+    key = (str(filename), curve_tolerance_mm, endpoint_tolerance_mm)
+    if cache is not None and key in cache:
+        return cache[key]
+    result = _read_dxf(filename, curve_tolerance_mm, endpoint_tolerance_mm)
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def _read_dxf(filename, curve_tolerance_mm, endpoint_tolerance_mm):
     path = Path(filename).expanduser().resolve()
     if not path.is_file():
         raise DxfImportError(f"DXF-файл не найден: {path}")

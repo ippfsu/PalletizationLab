@@ -237,7 +237,12 @@ def test_add_from_pallet_and_short_bundle_on_second_pallet(app):
 
 
 @pytest.mark.parametrize("can_reverse", [True, False])
-def test_mixed_contact_warning(app, tmp_path, can_reverse):
+def test_mixed_contact_warning(app, tmp_path, can_reverse, monkeypatch):
+    from unittest.mock import Mock
+    from geometry import dxf_importer
+
+    read = Mock(wraps=dxf_importer.ezdxf.readfile)
+    monkeypatch.setattr(dxf_importer.ezdxf, "readfile", read)
     from tests.test_dxf_importer import save_dxf
     from tests.test_mixed import item
 
@@ -264,6 +269,7 @@ def test_mixed_contact_warning(app, tmp_path, can_reverse):
     page.calculate()
     wait_for_calculation(window)
     assert len(page.pallets) == 1
+    assert read.call_count == (1 if can_reverse else 2)
     if can_reverse:
         assert "100.00 %" in page.info.text()
         assert "Опора ниже" not in page.info.text()

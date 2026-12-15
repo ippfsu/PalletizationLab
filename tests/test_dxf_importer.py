@@ -143,3 +143,19 @@ def test_open_endpoint_can_snap_to_middle_of_another_entity(tmp_path):
     result = import_dxf(save_dxf(tmp_path, build))
     assert len(result.candidates) == 1
     assert result.candidates[0].area_mm2 == pytest.approx(8000, rel=0.01)
+
+
+def test_calculation_snapshot_expires_after_job(tmp_path):
+    from geometry.dxf_importer import calculation_files
+
+    def write(width):
+        return save_dxf(tmp_path, lambda m: m.add_lwpolyline(
+            [(0, 0), (width, 0), (width, 60), (0, 60)], close=True))
+
+    path = write(100)
+    with calculation_files():
+        original = import_dxf(path)
+        write(200)
+        assert import_dxf(path) is original
+    with calculation_files():
+        assert import_dxf(path).candidates[0].length_mm == 200
