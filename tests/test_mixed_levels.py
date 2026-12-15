@@ -44,7 +44,7 @@ def test_asymmetric_hole_controls_upper_orientation_and_threshold(tmp_path):
         for x, y, w, h in [(0, 0, 100, 60), (10, 10, 30, 40)]:
             m.add_lwpolyline([(x, y), (x+w, y), (x+w, y+h), (x, y+h)], close=True)
     ring = item(100, 60, 100, 2)
-    ring.bundle.mode = "dxf_bounds"
+    ring.bundle.mode = "polygonal_stack"
     ring.bundle.dxf_source = str(save_dxf(tmp_path, draw))
     project = Project(pallet=PalletSettings(100, 60, 0, 200),
                       order=[ring, item(100, 60, 100, 1)])

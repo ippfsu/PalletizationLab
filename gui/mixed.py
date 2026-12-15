@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
 from PySide6.QtCore import Qt
 
 from storage.results import inputs, read_mixed
+from gui.workspace import NoWheelComboBox
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.project import OrderItem
@@ -62,16 +63,17 @@ class MixedPage(QWidget):
         split = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(split)
         self.info.setWordWrap(True)
-        self.table = QTableWidget(0, 12)
+        self.table = QTableWidget(0, 13)
         self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ, пачек",
                                               "На паллете", "Всего уложено", "Остаток",
                                               "Комплект №", "Пачек в комплекте", "Группа №",
-                                              "Заказ, коробок", "Уложено коробок"])
+                                              "Заказ, коробок", "Уложено коробок", "Геометрия"])
         header = self.table.horizontalHeader()
         header.moveSection(7, 4)
         header.moveSection(8, 5)
         header.moveSection(9, 3)
         header.moveSection(10, 4)
+        header.moveSection(12, 1)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.itemChanged.connect(self.rename)
@@ -166,6 +168,17 @@ class MixedPage(QWidget):
                 self.cell(i, 0, row.name)
                 self.cell(i, 1, Path(b.dxf_source).name if b.dxf_source else "Прямоугольник")
                 self.cell(i, 2, f"{b.box_length_mm:g} × {b.box_width_mm:g} × {b.bundle_height_mm:g}")
+                mode = NoWheelComboBox()
+                source = self.window.pallet_page.bundle_mode
+                for index in range(source.count()):
+                    if b.dxf_source or source.itemData(index) == "rectangular":
+                        mode.addItem(source.itemText(index), source.itemData(index))
+                mode.setCurrentIndex(max(0, mode.findData(b.mode)))
+                mode.setEnabled(bool(b.dxf_source))
+                mode.setToolTip("Способ укладки этой позиции" if b.dxf_source else
+                                "Для расчёта по DXF импортируйте контур в «Паллетизации» и нажмите «Заменить».")
+                mode.currentIndexChanged.connect(partial(self.change_geometry, row, mode))
+                self.table.setCellWidget(i, 12, mode)
                 qty = QSpinBox()
                 qty.setRange(1, 2147483647)
                 qty.setToolTip("Изменение числа пачек пересчитает заказ в полных пачках.")
@@ -199,6 +212,10 @@ class MixedPage(QWidget):
             self.table.resizeColumnsToContents()
         self.reset_result()
 
+    def change_geometry(self, row, mode, index):
+        row.bundle.mode = mode.itemData(index)
+        self.reset_result()
+
     def change_kit(self, row, units, value):
         row.kit = value
         units.setEnabled(bool(value))
@@ -225,7 +242,7 @@ class MixedPage(QWidget):
         self.template = ()
         self.repeat_saved.hide()
         self.selector.setEnabled(False)
-        self.info.setText("Для разных позиций с DXF сравниваются укладка по габаритам, стопки и послойная раскладка.")
+        self.info.setText("Для позиций с DXF выберите способ укладки в столбце «Геометрия».")
         for i in range(len(self.rows)):
             for j in (4, 5, 6, 11):
                 self.cell(i, j, "—")

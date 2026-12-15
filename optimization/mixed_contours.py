@@ -43,7 +43,7 @@ def _options(row, i, z, files):
         for angle in range(0, 360, 90):
             material = orient(shape, angle, flip)
             # A closed hole never creates an available place for another column.
-            zone = Polygon(material.exterior)
+            zone = material.envelope if b.mode == "dxf_bounds" else Polygon(material.exterior)
             if any(material.equals(old.material) for old in options):
                 continue
             pose = Placement(i, 0, 0, z, bool(angle % 180), angle >= 180, flip)
@@ -86,6 +86,8 @@ class _Search:
         files = {}
         for i, row in enumerate(project.order):
             control.checkpoint()
+            if row.bundle.mode == "polygonal":
+                self.capacity[i] = min(1, self.capacity[i])
             poses, volume = _options(row, i, p.base_height_mm, files)
             self.poses.append(poses)
             self.volumes.append(volume)
@@ -145,7 +147,8 @@ class _Search:
         if not placed:
             first = seed % len(options)
             options = options[first:] + options[:first]
-        for z in sorted({floor_z, *tops}):
+        levels = [floor_z] if self.project.order[i].bundle.mode == "polygonal" else sorted({floor_z, *tops})
+        for z in levels:
             self.control.checkpoint()
             end = round(z + self.heights[i], 9)
             if end > p.max_total_height_mm + 1e-8:

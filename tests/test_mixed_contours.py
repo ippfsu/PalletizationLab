@@ -17,7 +17,7 @@ def profile(folder, points, count=1, height=100):
     folder.mkdir()
     path = save_dxf(folder, lambda m: m.add_lwpolyline(points, close=True))
     row = item(max(x for x, y in points), max(y for x, y in points), height, count)
-    row.bundle.mode = "dxf_bounds"
+    row.bundle.mode = "polygonal_stack"
     row.bundle.dxf_source = str(path)
     return row
 
@@ -67,7 +67,7 @@ def test_closed_hole_is_unavailable(tmp_path):
         for a, b in [(0, 100), (20, 80)]:
             m.add_lwpolyline([(a, a), (b, a), (b, b), (a, b)], close=True)
     ring = item(100, 100, 100, 1)
-    ring.bundle.mode = "dxf_bounds"
+    ring.bundle.mode = "polygonal_stack"
     ring.bundle.dxf_source = str(save_dxf(tmp_path, draw))
     project = Project(pallet=PalletSettings(100, 100, 0, 100), order=[ring, item(50, 50, 100, 1)])
     pallets, rest = pack(project, control=SearchControl())
@@ -109,3 +109,21 @@ def test_flip_only_when_enabled(tmp_path):
     assert any(p.item == 1 and p.flipped for p in pallets[0])
     layer = MixedLayer(project, pallets[0])
     assert not layer.warnings() and layer.positions() == pallets[0]
+
+
+def test_bounds_reserve_cutout_and_contour_releases_it(tmp_path):
+    base = profile(tmp_path/'base', [(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
+    project = Project(pallet=PalletSettings(100, 100, 10, 110), order=[base, item(60, 60, 100, 1)])
+    for mode, count in (("dxf_bounds", 2), ("polygonal", 1), ("polygonal_stack", 1)):
+        base.bundle.mode = mode
+        pallets, rest = pack(project, control=SearchControl())
+        assert len(pallets) == count and rest == [0, 0]
+
+
+def test_single_layer_is_per_item_even_in_one_position_order(tmp_path):
+    row = profile(tmp_path/'square', [(0, 0), (100, 0), (100, 100), (0, 100)], 3)
+    project = Project(pallet=PalletSettings(100, 100, 10, 310), order=[row])
+    for mode, count in (("polygonal", 3), ("polygonal_stack", 1), ("dxf_bounds", 1)):
+        row.bundle.mode = mode
+        pallets, rest = pack(project, control=SearchControl())
+        assert len(pallets) == count and rest == [0]

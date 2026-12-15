@@ -100,7 +100,11 @@ def pack(project, *, control, template=()):
         subset = replace(project, order=[project.order[i] for i in ids])
         layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
         result, rest = _pack_group(subset, control=control, template=layer)
-        if not layer and len(ids) > 1 and any(r.bundle.mode != "rectangular" for r in subset.order):
+        # Multiple DXF positions can still improve support by changing orientation
+        # even when every footprint reserves its full bounding rectangle.
+        modes = {row.bundle.mode for row in subset.order}
+        if not layer and (modes & {"polygonal", "polygonal_stack"} or
+                          (len(ids) > 1 and modes != {"rectangular"})):
             from optimization.mixed_contours import compare_contours
             result, rest = compare_contours(subset, result, rest, control)
         for pallet in result:
@@ -138,10 +142,11 @@ def _pack_group(project, *, control, template):
         if a != b:
             choices.append((i, b, a, h, True))
 
+    deck_only = {i for i, row in enumerate(project.order) if row.bundle.mode == "polygonal"}
     groups = requirements(project)
     if groups or template:
         return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,
-                          quantities, control, template)
+                          quantities, control, template, deck_only)
 
     auto = project.auto_quantity
     total = sum(quantities)
@@ -156,7 +161,7 @@ def _pack_group(project, *, control, template):
         try:
             while left:
                 current = []
-                placements = _fill(root, base, limit, choices, remaining, auto, strategy, control)
+                placements = _fill(root, base, limit, choices, remaining, auto, strategy, control, deck_only=deck_only)
                 for x, y, z, choice in placements:
                     i, a, b, h, rotated = choice
                     if not current:
@@ -247,7 +252,7 @@ def _center_kit_load(project, items, control):
     return [replace(pos, x=pos.x+dx, y=pos.y+dy) for pos in items]
 
 
-def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template):
+def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template, deck_only):
     """Commit a pallet only after a trial has placed every reserved kit member."""
     auto = project.auto_quantity
     remaining = quantities.copy()
@@ -262,7 +267,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
         support = MaterialSupport(project, control)
     stack_capacity = [0]*len(quantities)
     for piece in template:
-        stack_capacity[piece.item] += max(1, (limit-base)//sizes[3*piece.item+2])
+        stack_capacity[piece.item] += 1 if piece.item in deck_only else max(1, (limit-base)//sizes[3*piece.item+2])
     automatic = [choice for choice in choices if choice[0] not in manual]
     groups = sorted(groups.values(), key=lambda g: sum(volumes[i]*g[i] for i in g), reverse=True)
     total = sum(quantities)
@@ -282,13 +287,13 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             for i in manual_loose:
                 pending[i] = stack_capacity[i] if auto else remaining[i]
             current, surfaces = _columns(template, pending, needed, sizes, scale, root,
-                                         base, limit, control)
+                                         base, limit, control, deck_only)
             if any(needed[i] for i in manual):
                 return None
             if not any(pending[c[0]] for c in automatic):
                 return current
             for x, y, z, choice in _fill(root, base, limit, automatic, pending, False,
-                                         strategy, control, priority=needed, surfaces=surfaces):
+                                         strategy, control, priority=needed, surfaces=surfaces, deck_only=deck_only):
                 i, _, _, _, rotated = choice
                 current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
                 pending[i] -= 1
@@ -380,7 +385,7 @@ def _choose(choices, remaining, auto, length, width, height, strategy, reserved=
     return best
 
 
-def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None, surfaces=None):
+def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None, surfaces=None, deck_only=()):
     tops = {}
     for z, x, y, a, b in surfaces if surfaces is not None else [(base, *root)]:
         if z < limit:
@@ -390,6 +395,7 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
     while levels:
         control.checkpoint()
         z = heappop(levels)
+        available = choices if z == base or not deck_only else [c for c in choices if c[0] not in deck_only]
         spaces = tops.pop(z)
         vertical = strategy in ("grid", "height")
         if strategy != "original":
@@ -400,7 +406,7 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
         while spaces:
             control.checkpoint()
             x, y, l, w = heappop(spaces)
-            choice = _choose(choices, remaining, auto, l, w, limit-z, strategy, priority)
+            choice = _choose(available, remaining, auto, l, w, limit-z, strategy, priority)
             if choice is None:
                 continue
             _, a, b, h, _ = choice
@@ -439,7 +445,7 @@ def _cover(surfaces, x, y, a, b, top, control):
     return result
 
 
-def _columns(template, pending, needed, sizes, scale, root, base, limit, control):
+def _columns(template, pending, needed, sizes, scale, root, base, limit, control, deck_only):
     """Keep the user's XY coordinates and orientation, even on a partial layer."""
     surfaces = [(base, *root)]
     current = []
@@ -460,7 +466,8 @@ def _columns(template, pending, needed, sizes, scale, root, base, limit, control
             pending[i] -= 1
             needed[i] = max(0, needed[i]-1)
             tops[index] = z+h
-            following.append((index, piece))
+            if i not in deck_only:
+                following.append((index, piece))
         active = following
         level += 1
     for piece in template:

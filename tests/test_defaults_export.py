@@ -345,3 +345,30 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     assert not other.pallet_variants and not other.mixed_page.pallets
     assert other.truck_page.result is None
     other.close()
+
+
+def test_mixed_geometry_inherited_editable_and_saved(app, tmp_path):
+    from geometry.dxf_importer import import_dxf
+    from storage.project_manager import load_project
+
+    window = MainWindow()
+    source, mixed = window.pallet_page, window.mixed_page
+    path = Path(__file__).parent / "fixtures" / "l_shape.dxf"
+    source.set_dxf_geometry(path, import_dxf(path).candidates[0])
+    source.bundle_mode.setCurrentIndex(source.bundle_mode.findData("polygonal"))
+    source.add_to_mixed.click()
+    mixed.add()
+    first, second = (mixed.table.cellWidget(i, 12) for i in range(2))
+    assert first.currentData() == second.currentData() == "polygonal"
+    assert mixed.table.visualColumn(12) == 1
+    mixed.calculate()
+    wait_for_calculation(window)
+    assert mixed.pallets
+    first.setCurrentIndex(first.findData("dxf_bounds"))
+    assert not mixed.pallets and not window.truck_page.calculate.isEnabled()
+    assert second.currentData() == source.bundle_mode.currentData() == "polygonal"
+    second.setCurrentIndex(second.findData("polygonal_stack"))
+    window._save_to(tmp_path / "geometry.json")
+    saved, _ = load_project(tmp_path / "geometry.json")
+    assert [row.bundle.mode for row in saved.order] == ["dxf_bounds", "polygonal_stack"]
+    window.close()
