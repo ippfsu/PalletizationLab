@@ -7,7 +7,8 @@ from shapely import Polygon, affinity, box, union_all
 from geometry.dxf_importer import import_dxf
 from geometry.orientation import orient
 from models.kits import requirements
-from optimization.mixed import Placement
+from optimization.mixed import Placement, _pack_group
+from optimization.polygonal import optimize_polygonal
 from optimization.search_control import SearchStopped
 
 
@@ -246,6 +247,80 @@ class _Search:
         return -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
 
 
+def _dense_layers(search, index):
+    """Reuse the single-product nesting search, reserving columns for other products."""
+    project, control = search.project, search.control
+    p = project.pallet
+    row = project.order[index]
+    b = row.bundle
+    geometry = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index].geometry
+    if p.max_total_height_mm <= p.base_height_mm or (
+            (p.length_mm+2*p.max_overhang_mm)*(p.width_mm+2*p.max_overhang_mm)
+            / Polygon(geometry.exterior).area >= 25001):
+        return
+    variants = optimize_polygonal(
+        geometry=geometry, control=control, pallet_length_mm=p.length_mm,
+        pallet_width_mm=p.width_mm, max_overhang_mm=p.max_overhang_mm,
+        base_height_mm=p.base_height_mm, max_total_height_mm=p.max_total_height_mm,
+        bundle_height_mm=b.bundle_height_mm, boxes_per_bundle=b.boxes_per_bundle,
+        objective=project.optimization.objective)
+    if not variants:
+        return
+    variant = variants[0]
+    dx, dy = variant.display_offset()
+    ids = [i for i in range(len(project.order)) if i != index]
+    others, rest = [], [0]*len(project.order)
+    if ids:
+        subset = replace(project, order=[project.order[i] for i in ids])
+        packed, left = _pack_group(subset, control=control, template=())
+        for i, qty in zip(ids, left):
+            rest[i] = qty
+        others = [[replace(pos, item=ids[pos.item]) for pos in pallet] for pallet in packed]
+
+    # Repeating the same columns guarantees full support even on the last partial level.
+    remaining = row.quantity
+    pallets = []
+    capacity = search.capacity[index]
+    for n in range(len(others) + 1):
+        companion = others[n] if n < len(others) else []
+        if not remaining:
+            pallets.extend(others[n:])
+            break
+        obstacles = []
+        for pos in companion:
+            item = project.order[pos.item].bundle
+            a, c = item.box_length_mm, item.box_width_mm
+            if pos.rotated:
+                a, c = c, a
+            obstacles.append((pos.x, pos.y, pos.x+a, pos.y+c))
+        available = []
+        for slot in variant.placements:
+            control.checkpoint()
+            if not any(slot.x_mm+dx < right-1e-8 and slot.right+dx > x+1e-8
+                       and slot.y_mm+dy < back-1e-8 and slot.top+dy > y+1e-8
+                       for x, y, right, back in obstacles):
+                available.append(slot)
+        if project.auto_quantity:
+            remaining = capacity*len(available)
+        while remaining or companion:
+            control.checkpoint()
+            pallet = list(companion)
+            for k in range(min(remaining, capacity*len(available))):
+                if k % 256 == 0:
+                    control.checkpoint()
+                level, col = divmod(k, len(available))
+                slot = available[col]
+                pallet.append(Placement(index, slot.x_mm+dx, slot.y_mm+dy,
+                                        p.base_height_mm+level*b.bundle_height_mm,
+                                        slot.rotated, slot.half_turned, slot.flipped))
+                remaining -= 1
+            pallets.append(pallet)
+            if companion:
+                break
+    rest[index] = row.quantity if project.auto_quantity else remaining
+    return pallets, rest
+
+
 def compare_contours(project, pallets, rest, control):
     """Keep the original feasible plan when the bounded alternative cannot improve it."""
     if control.stop_reason:
@@ -256,6 +331,17 @@ def compare_contours(project, pallets, rest, control):
         # Both contour strategies guarantee the support threshold by construction.
         # Audit the original envelope plan lazily, only for a tie.
         baseline = True
+        if not any(row.kit for row in project.order) and (not project.auto_quantity or len(project.order) == 1):
+            for i, row in enumerate(project.order):
+                if (row.bundle.mode not in ("polygonal", "polygonal_stack")
+                        or not row.bundle.mirror_enabled or search.capacity[i] <= 0
+                        or (not project.auto_quantity and row.quantity < 2)):
+                    continue
+                candidate = _dense_layers(search, i)
+                if candidate and search.score(*candidate) > best:
+                    best = search.score(*candidate)
+                    pallets, rest = candidate
+                    baseline = False
         strategies = [search.fill]
         if max(search.capacity) >= 2:
             strategies.append(search.fill_levels)

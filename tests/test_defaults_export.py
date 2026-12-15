@@ -372,3 +372,33 @@ def test_mixed_geometry_inherited_editable_and_saved(app, tmp_path):
     saved, _ = load_project(tmp_path / "geometry.json")
     assert [row.bundle.mode for row in saved.order] == ["dxf_bounds", "polygonal_stack"]
     window.close()
+
+
+def test_mixed_ranges_preserve_individual_pallets_and_short_bundle(app):
+    from copy import deepcopy
+    from dataclasses import replace
+
+    window = MainWindow()
+    window.pallet_page.box_quantity.setValue(9*1280 - 1)
+    page = window.mixed_page
+    page.add()
+    page.calculate()
+    wait_for_calculation(window)
+    assert [page.ranges.itemText(i) for i in range(2)] == ["Паллета 1–8", "Паллета 9"]
+    assert len(window.truck_page.order_loads) == 9
+    page.ranges.setCurrentIndex(1)
+    wait_for_calculation(window)
+    assert page.shown == 9 and page.loads[8].boxes == 1279
+    page.ranges.setCurrentIndex(0)
+    wait_for_calculation(window)
+    page.selector.setValue(4)
+    wait_for_calculation(window)
+    assert page.shown == 4 and page.ranges.currentIndex() == 0
+    pallets = deepcopy(page.pallets)
+    pallets[3][0] = replace(pallets[3][0], flipped=True)
+    page.run_layout(deepcopy(window.project), None, pallets, 4)
+    wait_for_calculation(window)
+    assert [page.ranges.itemText(i) for i in range(4)] == [
+        "Паллета 1–3", "Паллета 4", "Паллета 5–8", "Паллета 9"]
+    assert page.shown == 4 and page.ranges.currentIndex() == 1
+    window.close()

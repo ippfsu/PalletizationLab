@@ -127,3 +127,22 @@ def test_single_layer_is_per_item_even_in_one_position_order(tmp_path):
         row.bundle.mode = mode
         pallets, rest = pack(project, control=SearchControl())
         assert len(pallets) == count and rest == [0]
+
+
+def test_dense_repeated_contours_share_a_deck_with_another_product(tmp_path):
+    # Synthetic L profile. The order exceeds the local contact search budget.
+    row = profile(tmp_path/'dense', [(0, 0), (100, 0), (100, 30), (45, 30),
+                                     (45, 100), (0, 100)], 205, 200)
+    project = Project(pallet=PalletSettings(1200, 800, 144, 1800, 80),
+                      order=[item(400, 300, 200, 1), row])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    pallet = pallets[0]
+    assert Counter(pos.item for pos in pallet) == {0: 1, 1: 205}
+    assert {pos.z for pos in pallet} == {144, 344}
+    assert MaterialSupport(project, SearchControl()).minimum(pallet)[0] == pytest.approx(1)
+    layer = MixedLayer(project, pallet)
+    for pieces in layer.groups.values():
+        shapes = [layer.profile(piece) for piece in pieces]
+        assert union_all(shapes).area == pytest.approx(sum(shape.area for shape in shapes))
+        assert all(layer.envelope.buffer(1e-7).covers(shape) for shape in shapes)
