@@ -101,8 +101,8 @@ def pack(project, *, control, template=()):
         layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
         result, rest = _pack_group(subset, control=control, template=layer)
         if not layer and len(ids) > 1 and any(r.bundle.mode != "rectangular" for r in subset.order):
-            from optimization.mixed_contours import compare_columns
-            result, rest = compare_columns(subset, result, rest, control)
+            from optimization.mixed_contours import compare_contours
+            result, rest = compare_contours(subset, result, rest, control)
         for pallet in result:
             pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
         for i, qty in zip(ids, rest):

@@ -236,7 +236,8 @@ def test_add_from_pallet_and_short_bundle_on_second_pallet(app):
     window.close()
 
 
-def test_mixed_contact_warning(app, tmp_path):
+@pytest.mark.parametrize("can_reverse", [True, False])
+def test_mixed_contact_warning(app, tmp_path, can_reverse):
     from tests.test_dxf_importer import save_dxf
     from tests.test_mixed import item
 
@@ -247,12 +248,25 @@ def test_mixed_contact_warning(app, tmp_path):
     base.bundle.mode = "dxf_bounds"
     base.bundle.dxf_source = str(save_dxf(tmp_path, lambda m: m.add_lwpolyline(
         [(0, 0), (200, 0), (200, 100), (75, 100), (75, 50), (0, 50)], close=True)))
-    page.rows.extend([base, item(200, 100, 100, 1)])
+    upper = item(200, 100, 100, 1)
+    if not can_reverse:
+        # A central notch cannot cover or align with the corner notch in any orientation.
+        folder = tmp_path / "notch"
+        folder.mkdir()
+        upper.bundle.mode = "dxf_bounds"
+        upper.bundle.dxf_source = str(save_dxf(folder, lambda m: m.add_lwpolyline(
+            [(0, 0), (200, 0), (200, 100), (125, 100), (125, 60), (75, 60),
+             (75, 100), (0, 100)], close=True)))
+    page.rows.extend([base, upper])
     page.refresh()
     window.pallet_page.pallet_length.setValue(200)
     window.pallet_page.pallet_width.setValue(100)
     page.calculate()
     wait_for_calculation(window)
-    assert "81.25 %" in page.info.text()
-    assert "Опора ниже 95 % на паллетах № 1" in page.info.text()
+    assert len(page.pallets) == 1
+    if can_reverse:
+        assert "100.00 %" in page.info.text()
+        assert "Опора ниже" not in page.info.text()
+    else:
+        assert "Опора ниже 95 % на паллетах № 1" in page.info.text()
     window.close()

@@ -219,7 +219,7 @@ class MixedPage(QWidget):
             self.window.truck_page.set_loaded_pallet(None)
         self.pallets = []
         self.selector.setEnabled(False)
-        self.info.setText("Для разных позиций с DXF сравниваются укладка по габаритам и по контурам.")
+        self.info.setText("Для разных позиций с DXF сравниваются укладка по габаритам, стопки и послойная раскладка.")
         for i in range(len(self.rows)):
             for j in (4, 5, 6, 11):
                 self.cell(i, j, "—")

@@ -1,8 +1,8 @@
-"""Alternative mixed layout: nest column footprints, repeat each on its own material."""
+"""Bounded mixed contour searches using repeated columns or independent levels."""
 from dataclasses import dataclass, replace
 from math import floor
 
-from shapely import Polygon, affinity, box
+from shapely import Polygon, affinity, box, union_all
 
 from geometry.dxf_importer import import_dxf
 from geometry.orientation import orient
@@ -16,6 +16,7 @@ class Column:
     pose: Placement
     zone: Polygon
     count: int
+    material: Polygon
 
 
 def _vertices(zone):
@@ -43,10 +44,10 @@ def _options(row, i, z, files):
             material = orient(shape, angle, flip)
             # A closed hole never creates an available place for another column.
             zone = Polygon(material.exterior)
-            if any(zone.equals(old.zone) for old in options):
+            if any(material.equals(old.material) for old in options):
                 continue
             pose = Placement(i, 0, 0, z, bool(angle % 180), angle >= 180, flip)
-            options.append(Column(pose, zone, 0))
+            options.append(Column(pose, zone, 0, material))
     return options, shape.area * b.bundle_height_mm
 
 
@@ -112,7 +113,7 @@ class _Search:
                 zone = affinity.translate(option.zone, x, y)
                 if all(not zone.intersects(c.zone) or zone.intersection(c.zone).area <= 1e-8
                        for c in columns):
-                    return Column(replace(option.pose, x=x, y=y), zone, 0)
+                    return replace(option, pose=replace(option.pose, x=x, y=y), zone=zone)
         return None
 
     def fill(self, columns, i, need, seed):
@@ -134,6 +135,67 @@ class _Search:
             need -= take
         return True
 
+    def place_level(self, i, placed, seed):
+        """Use actual top elevations. Taller neighbours still obstruct the next level."""
+        p = self.project.pallet
+        floor_z = round(p.base_height_mm, 9)
+        threshold = self.project.optimization.minimum_support_percent / 100
+        tops = [round(c.pose.z + self.heights[c.pose.item], 9) for c in placed]
+        options = self.poses[i]
+        if not placed:
+            first = seed % len(options)
+            options = options[first:] + options[:first]
+        for z in sorted({floor_z, *tops}):
+            self.control.checkpoint()
+            end = round(z + self.heights[i], 9)
+            if end > p.max_total_height_mm + 1e-8:
+                break
+            obstacles = [c for c, top in zip(placed, tops) if c.pose.z < end and top > z]
+            free = self.width*self.depth - sum(c.zone.area for c in obstacles)
+            if free + 1e-7 < options[0].zone.area:
+                continue
+            bases = [c for c, top in zip(placed, tops) if top == z]
+            support = None
+            if z != floor_z:
+                support = union_all([c.material for c in bases])
+                if support.area + 1e-7 < threshold*options[0].material.area:
+                    continue
+            best, contact = None, 0.
+            for option in options:
+                self.control.checkpoint()
+                points = _contacts(option.zone, obstacles + bases, self.width, self.depth)
+                for x, y in points:
+                    self.checks += 1
+                    if self.checks > 4000:
+                        raise _BudgetReached
+                    self.control.checkpoint()
+                    zone = affinity.translate(option.zone, x, y)
+                    if any(zone.intersects(c.zone) and zone.intersection(c.zone).area > 1e-8
+                           for c in obstacles):
+                        continue
+                    material = affinity.translate(option.material, x, y)
+                    ratio = 1. if support is None else material.intersection(support).area/material.area
+                    if ratio <= contact or ratio + 1e-9 < threshold:
+                        continue
+                    pose = replace(option.pose, x=x, y=y, z=z)
+                    best = Column(pose, zone, 1, material)
+                    contact = ratio
+                    if ratio >= 1-1e-9:
+                        return best
+            if best is not None:
+                return best
+        return None
+
+    def fill_levels(self, placed, i, need, seed):
+        for _ in range(need):
+            if len(placed) >= 256:
+                raise _BudgetReached
+            piece = self.place_level(i, placed, seed)
+            if piece is None:
+                return False
+            placed.append(piece)
+        return True
+
     def expand(self, columns):
         p = self.project.pallet
         dx = (p.length_mm-max(c.zone.bounds[2] for c in columns)-min(c.pose.x for c in columns))/2
@@ -147,7 +209,7 @@ class _Search:
                                      z=pos.z+level*self.heights[pos.item]))
         return sorted(items, key=lambda pos: pos.z)
 
-    def run(self, seed, reverse):
+    def run(self, seed, reverse, fill):
         auto = self.project.auto_quantity
         remaining = [row.quantity for row in self.project.order]
         pallets = []
@@ -160,7 +222,7 @@ class _Search:
                 while auto or all(remaining[i] >= group[i] for i in ids):
                     self.control.checkpoint()
                     trial = columns.copy()
-                    if not all(self.fill(trial, i, group[i], seed) for i in ids):
+                    if not all(fill(trial, i, group[i], seed) for i in ids):
                         break
                     # Commit only a complete kit, including its proportions.
                     columns = trial
@@ -181,22 +243,41 @@ class _Search:
         return -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
 
 
-def compare_columns(project, pallets, rest, control):
+def compare_contours(project, pallets, rest, control):
     """Keep the original feasible plan when the bounded alternative cannot improve it."""
     if control.stop_reason:
         return pallets, rest
     try:
         search = _Search(project, control)
         best = search.score(pallets, rest)
-        for seed in range(max(map(len, search.poses))):
-            for reverse in (False, True):
-                candidate = search.run(seed, reverse)
-                score = search.score(*candidate)
-                if score > best:
-                    best = score
-                    pallets, rest = candidate
-    except _BudgetReached:
-        pass
+        # Both contour strategies guarantee the support threshold by construction.
+        # Audit the original envelope plan lazily, only for a tie.
+        baseline = True
+        strategies = [search.fill]
+        if max(search.capacity) >= 2:
+            strategies.append(search.fill_levels)
+        for fill in strategies:
+            search.checks = 0
+            try:
+                for seed in range(max(map(len, search.poses))):
+                    for reverse in (False, True):
+                        candidate = search.run(seed, reverse, fill)
+                        score = search.score(*candidate)
+                        if score == best and baseline:
+                            from optimization.mixed_support import MaterialSupport
+                            audit = MaterialSupport(project, control)
+                            minimum = project.optimization.minimum_support_percent
+                            below = any(contact and contact[0]*100 + 1e-7 < minimum
+                                        for contact in (audit.minimum(p) for p in pallets))
+                            baseline = False
+                            if below:
+                                pallets, rest = candidate
+                        elif score > best:
+                            baseline = False
+                            best = score
+                            pallets, rest = candidate
+            except _BudgetReached:
+                continue
     except SearchStopped:
         if control.cancelled:
             raise
