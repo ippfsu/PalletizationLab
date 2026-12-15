@@ -146,3 +146,42 @@ def test_dense_repeated_contours_share_a_deck_with_another_product(tmp_path):
         shapes = [layer.profile(piece) for piece in pieces]
         assert union_all(shapes).area == pytest.approx(sum(shape.area for shape in shapes))
         assert all(layer.envelope.buffer(1e-7).covers(shape) for shape in shapes)
+
+
+def complementary_order(tmp_path, count):
+    a = profile(tmp_path/'a', [(0, 0), (100, 0), (100, 40), (50, 40),
+                               (50, 100), (0, 100)], count)
+    b = profile(tmp_path/'b', [(0, 0), (50, 0), (50, 40), (100, 40),
+                               (100, 100), (0, 100)], count)
+    return Project(pallet=PalletSettings(1200, 800, 144, 344), order=[a, b])
+
+
+@pytest.mark.parametrize("quantity, levels", [(64, 1), (128, 2)])
+def test_complementary_profiles_repeat_without_wasted_deck(tmp_path, quantity, levels):
+    project = complementary_order(tmp_path, quantity)
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    layer = MixedLayer(project, pallets[0])
+    assert len(layer.groups) == levels
+    for pieces in layer.groups.values():
+        assert Counter(piece.item for piece in pieces) == {0: 64, 1: 64}
+        shapes = [layer.profile(piece) for piece in pieces]
+        assert sum(shape.area for shape in shapes) == pytest.approx(1200*800)
+        assert union_all(shapes).equals(layer.pallet)
+    if levels > 1:
+        assert MaterialSupport(project, SearchControl()).minimum(pallets[0])[0] == pytest.approx(1)
+
+
+def test_paired_kit_respects_single_layer_and_short_last_pallet(tmp_path):
+    project = complementary_order(tmp_path, 99)
+    first, second = project.order
+    first.bundle.mode = "polygonal"
+    first.kit = second.kit = 1
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert [Counter(p.item for p in pallet) for pallet in pallets] == [{0: 64, 1: 64}, {0: 35, 1: 35}]
+    assert all(p.z == 144 for pallet in pallets for p in pallet)
+    project.auto_quantity = True
+    pallets, _ = pack(project, control=SearchControl())
+    assert len(pallets) == 1
+    assert Counter(p.item for p in pallets[0]) == {0: 64, 1: 64}

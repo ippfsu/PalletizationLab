@@ -247,6 +247,89 @@ class _Search:
         return -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
 
 
+def _pair_grid(search):
+    """Find a compact repeating pair by aligning vertices of two exclusion zones."""
+    best = None
+    most = 0
+    checks = 0
+    for a in search.poses[0]:
+        _, _, ax, ay = a.zone.bounds
+        for b in search.poses[1]:
+            search.control.checkpoint()
+            _, _, bx, by = b.zone.bounds
+            area = a.zone.area + b.zone.area
+            offsets = {(x-u, y-v) for x, y in _vertices(a.zone) for u, v in _vertices(b.zone)}
+            candidates = []
+            for x, y in offsets:
+                # The pair must exploit an open cutout, otherwise the envelope search suffices.
+                if x >= ax or x <= -bx or y >= ay or y <= -by:
+                    continue
+                w = max(ax, x+bx) - min(0, x)
+                h = max(ay, y+by) - min(0, y)
+                if w*h + 1e-8 < area:
+                    continue
+                nx = floor((search.width+1e-8)/w)
+                ny = floor((search.depth+1e-8)/h)
+                if nx*ny > most:
+                    candidates.append((-nx*ny, w*h, x, y, nx, ny, w, h))
+            for negative_count, _, x, y, nx, ny, w, h in sorted(candidates):
+                if -negative_count <= most or checks >= 256:
+                    break
+                checks += 1
+                search.control.checkpoint()
+                shifted = affinity.translate(b.zone, x, y)
+                if a.zone.intersection(shifted).area > 1e-8:
+                    continue
+                most = nx*ny
+                best = (nx, ny, w, h, (replace(a.pose, x=max(0, -x), y=max(0, -y)),
+                                      replace(b.pose, x=max(0, x), y=max(0, y))))
+                if (most+1)*area > search.width*search.depth + 1e-8:
+                    return best
+                break
+    return best
+
+
+def _paired_layers(search):
+    project = search.project
+    if len(project.order) != 2 or min(search.capacity) < 1:
+        return
+    a, b = project.order
+    if not any(row.bundle.mode in ("polygonal", "polygonal_stack") for row in (a, b)):
+        return
+    if not project.auto_quantity and min(a.quantity, b.quantity) < 2:
+        return
+    if a.kit or b.kit:
+        if (a.kit != b.kit or max(a.per_kit, b.per_kit) > 1
+                or (not project.auto_quantity and a.quantity != b.quantity)):
+            return
+    grid = _pair_grid(search)
+    if grid is None:
+        return
+    nx, ny, w, h, poses = grid
+    p = project.pallet
+    dx = (p.length_mm - nx*w)/2
+    dy = (p.width_mm - ny*h)/2
+    # Keep both members of a kit together, even with different bundle heights.
+    capacities = [min(search.capacity)]*2 if a.kit else search.capacity
+    remaining = ([nx*ny*c for c in capacities] if project.auto_quantity
+                 else [a.quantity, b.quantity])
+    pallets = []
+    while any(remaining):
+        pallet = []
+        for i, pose in enumerate(poses):
+            count = min(remaining[i], nx*ny*capacities[i])
+            for k in range(count):
+                if k % 256 == 0:
+                    search.control.checkpoint()
+                level, cell = divmod(k, nx*ny)
+                row, col = divmod(cell, nx)
+                pallet.append(replace(pose, x=dx+col*w+pose.x, y=dy+row*h+pose.y,
+                                      z=pose.z+level*search.heights[i]))
+            remaining[i] -= count
+        pallets.append(sorted(pallet, key=lambda pos: pos.z))
+    return pallets, [a.quantity, b.quantity] if project.auto_quantity else remaining
+
+
 def _dense_layers(search, index):
     """Reuse the single-product nesting search, reserving columns for other products."""
     project, control = search.project, search.control
@@ -331,6 +414,19 @@ def compare_contours(project, pallets, rest, control):
         # Both contour strategies guarantee the support threshold by construction.
         # Audit the original envelope plan lazily, only for a tie.
         baseline = True
+        paired = _paired_layers(search)
+        if paired and search.score(*paired) > best:
+            pallets, rest = paired
+            best = search.score(*paired)
+            baseline = False
+            if len(pallets) == 1 and not project.auto_quantity and search.heights[0] == search.heights[1]:
+                # With equal heights all bases lie on discrete levels. If one fewer
+                # level cannot hold the total material area, the height is optimal.
+                levels = 1 + round((pallets[0][-1].z-project.pallet.base_height_mm) / search.heights[0])
+                area = sum(row.quantity*poses[0].zone.area
+                           for row, poses in zip(project.order, search.poses))
+                if area > (levels-1)*search.width*search.depth + 1e-7:
+                    return pallets, rest
         if not any(row.kit for row in project.order) and (not project.auto_quantity or len(project.order) == 1):
             for i, row in enumerate(project.order):
                 if (row.bundle.mode not in ("polygonal", "polygonal_stack")
