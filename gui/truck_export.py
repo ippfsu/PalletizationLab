@@ -17,7 +17,7 @@ def export_report(window, path, progress):
     truck = window.truck_page
     result = truck.result
     mixed = window.mixed_page if truck.mixed_source else None
-    labels, sources = group_pallets(result, mixed.pallets if mixed else None)
+    labels, sources = group_pallets(result, mixed.pallets if mixed else None, truck.order_loads)
     loads = [truck.order_loads[i] if truck.order_loads else truck.loaded_pallet for i in sources]
     if truck.box_order:
         labels, loads = shipment_types(truck.box_order, result)

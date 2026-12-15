@@ -117,8 +117,8 @@ class DefaultsDialog(QDialog):
         objective.addItem("Максимальная плотность", "max_density")
         field("optimization.time_limit_seconds", "Лимит времени", integer(1, 3600)).setSuffix(" с")
 
-        form = tab("Смешанный заказ")
-        field("auto_quantity", "Автоподбор на одну паллету", QCheckBox())
+        form = tab("Сборный груз")
+        field("auto_quantity", "Автоподбор по паллете на группу", QCheckBox())
         field("mixed.quantity", "Пачек в новой позиции", integer(1, 1000000))
         field("mixed.kit", "Комплект №", integer(0, 1000000)).setSpecialValueText("Нет")
         field("mixed.per_kit", "Пачек в комплекте", integer(0, 1000000)).setSpecialValueText("Макс")

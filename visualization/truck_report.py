@@ -9,7 +9,7 @@ from visualization.pallet_scene import mixed_color
 from visualization.viewport import draw_pallet_scene
 
 
-def group_pallets(result, pallets=None):
+def group_pallets(result, pallets=None, loads=None):
     """Map truck slots to types. Truck rotation does not change the cargo."""
     indices = {}
     representatives = []
@@ -19,6 +19,8 @@ def group_pallets(result, pallets=None):
         key = ()
         if pallets is not None:
             key = tuple(sorted((p.item, p.x, p.y, p.z, p.rotated) for p in pallets[source]))
+        if loads:
+            key = (key, loads[source].boxes)
         if key not in indices:
             indices[key] = len(representatives)
             representatives.append(source)

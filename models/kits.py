@@ -1,14 +1,16 @@
-"""Kit numbers are local to the order. Counts refer to bundles, not boxes."""
+"""Kit numbers are local to each pallet group. Counts refer to bundles, not boxes."""
 
 
 def requirements(project):
     groups = {}
+    multiple = len({row.group for row in project.order}) > 1
     for i, row in enumerate(project.order):
         if any(type(n) is not int or not 0 <= n <= 1000000 for n in (row.kit, row.per_kit)):
             raise ValueError(f"Проверьте параметры комплекта для {row.name}")
         if row.kit:
             # Maximize the number of whole sets, one bundle per default row.
-            groups.setdefault(row.kit, {})[i] = row.per_kit or 1
+            key = f"{row.kit} (группа {row.group})" if multiple else row.kit
+            groups.setdefault(key, {})[i] = row.per_kit or 1
     return groups
 
 

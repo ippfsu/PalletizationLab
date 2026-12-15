@@ -140,6 +140,9 @@ class PalletWorkspace(QWidget):
         self.calculate_button.setEnabled(True)
         self.calculate_button.setToolTip("Запустить прямоугольный оптимизатор")
         left_layout.addWidget(self.calculate_button)
+        self.add_to_mixed = QPushButton("Добавить в сборный груз")
+        self.add_to_mixed.setToolTip("Без количества коробок добавляется одна пачка.")
+        left_layout.addWidget(self.add_to_mixed)
         self.manual_button = QPushButton("Ручная укладка DXF…")
         left_layout.addWidget(self.manual_button)
         self.variant_selector = NoWheelComboBox()
@@ -332,7 +335,7 @@ class TruckWorkspace(QWidget):
         self.loaded_pallet = pallet
         self.calculate.setEnabled(pallet is not None)
         if pallet is None:
-            self.source.setText("Рассчитайте или примените схему на вкладке «Паллетизация» или «Смешанный заказ».")
+            self.source.setText("Рассчитайте или примените схему на вкладке «Паллетизация» или «Сборный груз».")
         else:
             self.source.setText(f"Выбранная паллета с грузом: {pallet.length_mm:.2f} × "
                                 f"{pallet.width_mm:.2f} × {pallet.height_mm:.2f} мм\n"
@@ -344,11 +347,11 @@ class TruckWorkspace(QWidget):
         self.mixed_source = True
         if auto:
             self.truck_form.setRowVisible(self.pallet_count, True)
-            self.source.setText("Смешанный заказ · автоподбор" + "\n" + self.source.text())
+            self.source.setText("Сборный груз · автоподбор" + "\n" + self.source.text())
             return
         self.order_loads = tuple(loads)
         self.truck_form.setRowVisible(self.pallet_count, False)
-        self.source.setText(f"Смешанный заказ · паллет: {len(loads)}\n"
+        self.source.setText(f"Сборный груз · паллет: {len(loads)}\n"
                             f"Коробок: {sum(p.boxes for p in loads)}\n"
                             f"Высота: {min(p.height_mm for p in loads):g}–"
                             f"{max(p.height_mm for p in loads):g} мм")

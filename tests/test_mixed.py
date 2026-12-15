@@ -184,3 +184,44 @@ def test_repeat_layer_mixed_heights_and_exact_quantities():
     project.auto_quantity = True
     auto, _ = repeat_layer(project, template, control=SearchControl())
     assert auto == pallets[:1]
+
+
+def test_order_independent_equal_volume():
+    from itertools import permutations
+
+    layouts = set()
+    for rows in permutations([(2, 4, 3, 2), (2, 6, 2, 3), (4, 6, 1, 8)]):
+        project = Project(pallet=PalletSettings(9, 8, 0, 10), order=[item(*r) for r in rows])
+        pallets, rest = pack(project, control=SearchControl())
+        assert len(pallets) == 1 and not any(rest)
+        layouts.add(tuple((rows[p.item], p.x, p.y, p.z, p.rotated) for p in pallets[0]))
+    assert len(layouts) == 1
+
+
+def test_separate_groups_and_local_kits():
+    from models.kits import requirements
+    from models.mixed_manual import Piece
+    import pytest
+
+    project = Project(pallet=PalletSettings(200, 100, 0, 100),
+                      order=[item(100, 100, 100, 1) for _ in range(3)])
+    for row in project.order:
+        row.kit = 1
+    project.order[0].group = 3
+    assert len(requirements(project)) == 2
+    for auto in (False, True):
+        project.auto_quantity = auto
+        pallets, _ = pack(project, control=SearchControl())
+        assert [{p.item for p in pallet} for pallet in pallets] == [{1, 2}, {0}]
+    with pytest.raises(ValueError, match="групп"):
+        pack(project, control=SearchControl(), template=[Piece(0, 0, item=i) for i in range(2)])
+
+
+def test_group_and_short_bundle_json():
+    project = Project(order=[OrderItem("A", 1, BundleSettings(), group=4)])
+    project.order[0].set_boxes(23)
+    data = project.to_dict()
+    assert Project.from_dict(data).order == project.order
+    del data["order"][0]["group"], data["order"][0]["box_quantity"]
+    row = Project.from_dict(data).order[0]
+    assert row.group == 1 and row.boxes_for(row.quantity) == 40

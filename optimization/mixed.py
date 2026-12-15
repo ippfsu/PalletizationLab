@@ -73,6 +73,39 @@ def _aligned_surfaces(spaces, transpose, control):
 
 
 def pack(project, *, control, template=()):
+    by_group = {}
+    remaining = []
+    for i, row in enumerate(project.order):
+        if type(row.group) is not int or not 1 <= row.group <= 1000000:
+            raise ValueError("Проверьте номер группы")
+        by_group.setdefault(row.group, []).append(i)
+        remaining.append(row.quantity)
+    if len({project.order[p.item].group for p in template}) > 1:
+        raise ValueError("На одной паллете разрешена только одна группа")
+
+    def priority(i):
+        row = project.order[i]
+        b = row.bundle
+        return (b.box_length_mm, b.box_width_mm, b.bundle_height_mm, row.kit,
+                row.per_kit, row.quantity, b.boxes_per_bundle, row.box_quantity,
+                b.mode, b.dxf_source or "", b.dxf_candidate_index, row.name)
+
+    pallets = []
+    for group in sorted(by_group):
+        # Resolve equal scores independently of table order. Keep original IDs for display.
+        ids = sorted(by_group[group], key=priority, reverse=True)
+        local = {i: j for j, i in enumerate(ids)}
+        subset = replace(project, order=[project.order[i] for i in ids])
+        layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
+        result, rest = _pack_group(subset, control=control, template=layer)
+        for pallet in result:
+            pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
+        for i, qty in zip(ids, rest):
+            remaining[i] = qty
+    return pallets, remaining
+
+
+def _pack_group(project, *, control, template):
     p = project.pallet
     dimensions = [p.length_mm, p.width_mm, p.base_height_mm,
                   p.max_total_height_mm, p.max_overhang_mm]
@@ -82,7 +115,7 @@ def pack(project, *, control, template=()):
     for row in project.order:
         b = row.bundle
         xyz = b.box_length_mm, b.box_width_mm, b.bundle_height_mm
-        if not all(isfinite(d) and d > 0 for d in xyz) or not 1 <= row.quantity <= 1000000:
+        if not all(isfinite(d) and d > 0 for d in xyz) or not 1 <= row.quantity <= 2147483647:
             raise ValueError(f"Проверьте размеры и количество для {row.name}")
         dimensions.extend(xyz)
         quantities.append(row.quantity)

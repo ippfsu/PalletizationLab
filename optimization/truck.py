@@ -109,12 +109,12 @@ def optimize_truck(*, length_mm, width_mm, height_mm, count, pallet: LoadedPalle
                        area, min(100.0, 100 * area / floor_area), notice)
 
 
-def mixed_load(project, placements, *, control):
+def mixed_load(project, placements, *, control, prior_counts=None):
     """Envelope includes the deck and the actual overhang on each side."""
     p = project.pallet
     left = front = 0
     right, back, top = p.length_mm, p.width_mm, p.base_height_mm
-    boxes = 0
+    counts = {}
     for n, pos in enumerate(placements):
         if n % 256 == 0:
             control.checkpoint()
@@ -125,7 +125,12 @@ def mixed_load(project, placements, *, control):
         left, front = min(left, pos.x), min(front, pos.y)
         right, back = max(right, pos.x+a), max(back, pos.y+c)
         top = max(top, pos.z+b.bundle_height_mm)
-        boxes += b.boxes_per_bundle
+        counts[pos.item] = counts.get(pos.item, 0) + 1
+    boxes = 0
+    for i, count in counts.items():
+        previous = prior_counts.get(i, 0) if prior_counts else 0
+        row = project.order[i]
+        boxes += row.boxes_for(previous + count, project.auto_quantity) - row.boxes_for(previous, project.auto_quantity)
     return LoadedPallet(right-left, back-front, top, boxes)
 
 

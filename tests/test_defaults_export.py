@@ -209,3 +209,28 @@ def test_quantity_controls_preview_truck_and_export(app, monkeypatch, tmp_path):
     assert len(truck.result.placements) == 40
     assert truck.result.boxes == 51200
     window.close()
+
+
+def test_add_from_pallet_and_short_bundle_on_second_pallet(app):
+    window = MainWindow()
+    source, page = window.pallet_page, window.mixed_page
+    source.box_quantity.setValue(1287)
+    source.add_to_mixed.click()
+    source.box_quantity.setValue(0)
+    source.add_to_mixed.click()
+    assert window.tabs.currentWidget() is source
+    assert [r.quantity for r in page.rows] == [65, 1]
+    page.table.cellWidget(1, 9).setValue(2)
+    page.calculate()
+    wait_for_calculation(window)
+    loads = window.truck_page.order_loads
+    assert [p.boxes for p in loads] == [1280, 7, 20]
+    assert loads[1].height_mm == loads[2].height_mm == 344
+    assert page.table.item(0, 11).text() == "1287"
+    window.truck_page.calculate.click()
+    wait_for_calculation(window)
+    assert window.truck_page.result.boxes == 1307
+    page.table.cellWidget(0, 3).setValue(2)
+    assert page.table.item(0, 10).text() == "40"
+    assert not window.truck_page.order_loads
+    window.close()

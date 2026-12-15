@@ -26,7 +26,7 @@ class MixedPage(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Задайте паллету и пачку на вкладке «Паллетизация», затем добавьте пачку в заказ. "
                                 "Для изменения размеров замените строку текущей пачкой."))
-        tip = QLabel("Для совместной укладки задайте строкам одинаковый номер комплекта. "
+        tip = QLabel("Каждая группа начинается с новой паллеты. Комплекты действуют внутри группы. "
                      "«Макс» — поровну на каждой паллете. Для другой пропорции укажите числа.")
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -38,7 +38,7 @@ class MixedPage(QWidget):
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, callback=fn: callback())
             bar.addWidget(button)
-        self.auto = QCheckBox("Автоподбор на одну паллету")
+        self.auto = QCheckBox("Автоподбор по паллете на группу")
         self.auto.toggled.connect(self.toggle)
         bar.addWidget(self.auto)
         self.selector = QSpinBox()
@@ -57,13 +57,16 @@ class MixedPage(QWidget):
         split = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(split)
         self.info.setWordWrap(True)
-        self.table = QTableWidget(0, 9)
+        self.table = QTableWidget(0, 12)
         self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ, пачек",
                                               "На паллете", "Всего уложено", "Остаток",
-                                              "Комплект №", "Пачек в комплекте"])
+                                              "Комплект №", "Пачек в комплекте", "Группа №",
+                                              "Заказ, коробок", "Уложено коробок"])
         header = self.table.horizontalHeader()
         header.moveSection(7, 4)
         header.moveSection(8, 5)
+        header.moveSection(9, 3)
+        header.moveSection(10, 4)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.itemChanged.connect(self.rename)
@@ -89,11 +92,12 @@ class MixedPage(QWidget):
             with QSignalBlocker(self.table):
                 cell.setText(row.name)
 
-    def add(self, replace=False):
+    def add(self, replace=False, *, from_pallet=False):
         idx = self.table.currentRow()
         if replace and idx < 0:
             return
-        b = deepcopy(self.window._collect_from_widgets().bundle)
+        project = self.window._collect_from_widgets()
+        b = deepcopy(project.bundle)
         name = f"Пачка {len(self.rows)+1}"
         if b.mode == "rectangular":
             b.dxf_source = None
@@ -107,10 +111,22 @@ class MixedPage(QWidget):
             x, y, X, Y = page.dxf_geometry.bounds
             b.box_length_mm, b.box_width_mm = X-x, Y-y
         if replace:
-            self.rows[idx].bundle = b
+            row = self.rows[idx]
+            row.bundle = b
+            if row.box_quantity:
+                row.set_boxes(row.box_quantity)
         else:
             defaults = self.window.row_defaults
-            self.rows.append(OrderItem(name, defaults["quantity"], b, defaults["kit"], defaults["per_kit"]))
+            row = OrderItem(name, 1 if from_pallet else defaults["quantity"], b,
+                            defaults["kit"], defaults["per_kit"])
+            if project.box_quantity:
+                row.set_boxes(project.box_quantity)
+            self.rows.append(row)
+            if from_pallet:
+                self.auto.setChecked(False)
+                self.window.statusBar().showMessage(
+                    f"В сборный груз добавлено · {name} · пачек {row.quantity} · "
+                    f"коробок {row.boxes_for(row.quantity)} · всего позиций {len(self.rows)}")
         self.refresh()
 
     def duplicate(self):
@@ -146,10 +162,17 @@ class MixedPage(QWidget):
                 self.cell(i, 1, Path(b.dxf_source).name if b.dxf_source else "Прямоугольник")
                 self.cell(i, 2, f"{b.box_length_mm:g} × {b.box_width_mm:g} × {b.bundle_height_mm:g}")
                 qty = QSpinBox()
-                qty.setRange(1, 1000000)
+                qty.setRange(1, 2147483647)
+                qty.setToolTip("Изменение числа пачек пересчитает заказ в полных пачках.")
                 qty.setValue(row.quantity)
-                qty.valueChanged.connect(partial(self.change_quantity, row))
+                qty.valueChanged.connect(partial(self.change_quantity, i, row))
                 self.table.setCellWidget(i, 3, qty)
+                group = QSpinBox()
+                group.setRange(1, 1000000)
+                group.setValue(row.group)
+                group.valueChanged.connect(partial(self.change_group, row))
+                self.table.setCellWidget(i, 9, group)
+                self.cell(i, 10, row.boxes_for(row.quantity))
                 kit = QSpinBox()
                 kit.setRange(0, 1000000)
                 kit.setSpecialValueText("Нет")
@@ -165,6 +188,7 @@ class MixedPage(QWidget):
                 units.valueChanged.connect(partial(self.change_units, row))
                 self.table.setCellWidget(i, 7, kit)
                 self.table.setCellWidget(i, 8, units)
+            self.table.setColumnHidden(10, self.auto.isChecked())
             self.table.setColumnHidden(3, self.auto.isChecked())
             self.table.setColumnHidden(6, self.auto.isChecked())
             self.table.resizeColumnsToContents()
@@ -179,8 +203,14 @@ class MixedPage(QWidget):
         row.per_kit = value
         self.reset_result()
 
-    def change_quantity(self, row, value):
+    def change_group(self, row, value):
+        row.group = value
+        self.reset_result()
+
+    def change_quantity(self, i, row, value):
         row.quantity = value
+        row.box_quantity = 0
+        self.cell(i, 10, row.boxes_for(value))
         self.reset_result()
 
     def reset_result(self):
@@ -190,7 +220,7 @@ class MixedPage(QWidget):
         self.selector.setEnabled(False)
         self.info.setText("Расчёт по габаритам с полной опорой, без чередования A/B.")
         for i in range(len(self.rows)):
-            for j in range(4, 7):
+            for j in (4, 5, 6, 11):
                 self.cell(i, j, "—")
         if self.view.drawn_pallet is not None:
             self.view.clear_layout()
@@ -240,7 +270,7 @@ class MixedPage(QWidget):
             broken = set()
             for pallet in pallets:
                 control.checkpoint()
-                loads.append(mixed_load(project, pallet, control=control))
+                loads.append(mixed_load(project, pallet, control=control, prior_counts=counts))
                 per_pallet = Counter(pos.item for pos in pallet)
                 broken.update(incomplete(groups, per_pallet))
                 counts.update(per_pallet)
@@ -273,22 +303,28 @@ class MixedPage(QWidget):
                 self.selector.setMaximum(max(1, len(self.pallets)))
                 self.selector.setValue(number)
             self.selector.setEnabled(len(self.pallets) > 1)
-            self.info.setText(f"Паллет {len(self.pallets)} · пачек {sum(counts.values())}   {reason}")
+            self.loads = loads
+            self.info.setText(f"Паллет {len(self.pallets)} · пачек {sum(counts.values())} · "
+                              f"коробок {sum(load.boxes for load in loads)}   {reason}")
             if messages:
                 self.info.setText(self.info.text() + "  Комплекты: " + ", ".join(messages))
+            self.summary = self.info.text()
             for i, row in enumerate(project.order):
                 qty = row.quantity - counts[i]
                 self.cell(i, 5, counts[i])
+                self.cell(i, 11, row.boxes_for(counts[i], project.auto_quantity))
                 self.cell(i, 6, qty if qty >= 0 else f"Сверх заказа: {-qty}")
             if scene:
                 self.display(number, scene)
-                self.window.truck_page.set_mixed_loads(loads, project.auto_quantity)
+                self.window.truck_page.set_mixed_loads(loads, project.auto_quantity and len({r.group for r in project.order}) == 1)
 
-        self.window.start_calculation("Смешанный заказ", calculate, done, prepare=prepare)
+        self.window.start_calculation("Сборный груз", calculate, done, prepare=prepare)
 
     def display(self, number, scene):
         self.view.show_pallet_scene(scene)
         self.shown = number
+        group = self.rows[self.pallets[number-1][0].item].group
+        self.info.setText(f"{self.summary}   ·   Группа №{group} · на паллете {self.loads[number-1].boxes} коробок")
         counts = Counter(pos.item for pos in self.pallets[number-1])
         for i in range(len(self.rows)):
             self.cell(i, 4, counts[i])

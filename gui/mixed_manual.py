@@ -37,7 +37,7 @@ class MixedDialog(ManualLayerDialog):
         self.level = QComboBox()
         for i, row in enumerate(project.order):
             b = row.bundle
-            self.types.addItem(f"{i+1}. {row.name} · {b.box_length_mm:g} × "
+            self.types.addItem(f"{i+1}. {row.name} · гр. {row.group} · {b.box_length_mm:g} × "
                                f"{b.box_width_mm:g} × {b.bundle_height_mm:g} мм")
             if row.kit:
                 self.types.setItemText(i, self.types.itemText(i) + f" · комплект №{row.kit}")
@@ -69,7 +69,12 @@ class MixedDialog(ManualLayerDialog):
                                                    for i in groups[k])]
             if unbalanced:
                 text += ". Для «Макс» выровняйте количество пачек каждой позиции на паллете."
-        self.apply_button.setEnabled(not unbalanced)
+        pieces = (self.layer.placements if self.repeat.isChecked() and self.layer.placements
+                  else [p for level in self.layer.groups.values() for p in level])
+        conflict = len({self.layer.project.order[p.item].group for p in pieces}) > 1
+        if conflict:
+            text += " На паллете разрешена только одна группа."
+        self.apply_button.setEnabled(not unbalanced and not conflict)
         self.repeat_note.setText(text)
 
     def update_levels(self):

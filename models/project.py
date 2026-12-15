@@ -40,6 +40,20 @@ class OrderItem:
     bundle: BundleSettings
     kit: int = 0
     per_kit: int = 0
+    group: int = 1
+    box_quantity: int = 0
+
+    def set_boxes(self, boxes):
+        size = self.bundle.boxes_per_bundle
+        self.box_quantity = boxes
+        self.quantity = (boxes + size - 1) // size
+
+    def boxes_for(self, bundles, auto=False):
+        size = self.bundle.boxes_per_bundle
+        # The short bundle is the last one ordered, even across pallets.
+        if self.box_quantity and not auto and bundles >= self.quantity:
+            return self.box_quantity + (bundles - self.quantity) * size
+        return bundles * size
 
 
 @dataclass
@@ -96,7 +110,8 @@ class Project:
             results=data.get("results", {}),
             manual_layer=[ManualPlacement(**item) for item in data.get("manual_layer", [])],
             order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]),
-                             row.get("kit", 0), row.get("per_kit", 0))
+                             row.get("kit", 0), row.get("per_kit", 0),
+                             row.get("group", 1), row.get("box_quantity", 0))
                    for row in data.get("order", [])],
             box_quantity=int(data.get("box_quantity") or 0),
             auto_quantity=data.get("auto_quantity", False),
