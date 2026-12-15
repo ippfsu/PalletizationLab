@@ -234,3 +234,25 @@ def test_add_from_pallet_and_short_bundle_on_second_pallet(app):
     assert page.table.item(0, 10).text() == "40"
     assert not window.truck_page.order_loads
     window.close()
+
+
+def test_mixed_contact_warning(app, tmp_path):
+    from tests.test_dxf_importer import save_dxf
+    from tests.test_mixed import item
+
+    window = MainWindow()
+    page = window.mixed_page
+    base = item(200, 100, 100, 1)
+    base.kit = 1
+    base.bundle.mode = "dxf_bounds"
+    base.bundle.dxf_source = str(save_dxf(tmp_path, lambda m: m.add_lwpolyline(
+        [(0, 0), (200, 0), (200, 100), (75, 100), (75, 50), (0, 50)], close=True)))
+    page.rows.extend([base, item(200, 100, 100, 1)])
+    page.refresh()
+    window.pallet_page.pallet_length.setValue(200)
+    window.pallet_page.pallet_width.setValue(100)
+    page.calculate()
+    wait_for_calculation(window)
+    assert "81.25 %" in page.info.text()
+    assert "Опора ниже 95 % на паллетах № 1" in page.info.text()
+    window.close()

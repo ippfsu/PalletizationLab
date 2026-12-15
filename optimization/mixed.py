@@ -251,6 +251,10 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
     loose = [i for i, row in enumerate(project.order) if not row.kit]
     manual = {piece.item for piece in template}
     manual_loose = manual.intersection(loose)
+    support = None
+    if not template and loose and any(r.kit and r.bundle.mode != "rectangular" for r in project.order):
+        from optimization.mixed_support import MaterialSupport
+        support = MaterialSupport(project, control)
     stack_capacity = [0]*len(quantities)
     for piece in template:
         stack_capacity[piece.item] += max(1, (limit-base)//sizes[3*piece.item+2])
@@ -332,6 +336,8 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 break
             if not template:
                 current = _center_kit_load(project, current, control)
+                if support:
+                    current = support.improve(current)
             pallets.append(current)
             if auto:
                 break

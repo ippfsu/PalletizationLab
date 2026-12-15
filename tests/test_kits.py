@@ -193,3 +193,47 @@ def test_partial_join_does_not_span_a_gap():
     assert (0, 0, 100, 66) in result
     assert sum(a*b for _, _, a, b in result) == 8100
     assert all(y+b <= 66 or y >= 67 for _, y, a, b in result)
+
+
+def test_material_shift_moves_whole_stack_and_preserves_kit(tmp_path):
+    from optimization.mixed import Placement
+    from optimization.mixed_support import MaterialSupport
+
+    path = save_dxf(tmp_path, lambda m: m.add_lwpolyline(
+        [(0, 0), (200, 0), (200, 100), (75, 100), (75, 50), (0, 50)], close=True))
+    base = linked(200, 1)
+    base.bundle.mode = "dxf_bounds"
+    base.bundle.dxf_source = str(path)
+    project = order(base, item(100, 100, 100, 2), length=200, height=300)
+    audit = MaterialSupport(project, SearchControl())
+    original = [Placement(0, 0, 0, 0, False), Placement(1, 50, 0, 100, False),
+                Placement(1, 50, 0, 200, False)]
+    assert audit.minimum(original) == pytest.approx((0.875, 100))
+    result = audit.improve(original)
+    assert result[0] == original[0]
+    assert result[1].x == result[2].x == 75
+    assert audit.minimum(result)[0] == pytest.approx(1)
+    # With one loose bundle the automatic layout also has room to slide.
+    project.order[1].quantity = 1
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    assert audit.minimum(pallets[0])[0] == pytest.approx(1)
+
+
+def test_material_support_excludes_holes_and_joins_different_heights(tmp_path):
+    from optimization.mixed import Placement
+    from optimization.mixed_support import MaterialSupport
+
+    def draw(m):
+        for a, b in [(0, 100), (25, 75)]:
+            m.add_lwpolyline([(a, a), (b, a), (b, b), (a, b)], close=True)
+
+    base = item(100, 100, 100, 1)
+    base.bundle.mode = "dxf_bounds"
+    base.bundle.dxf_source = str(save_dxf(tmp_path, draw))
+    project = order(base, item(100, 100, 50, 2), item(200, 100, 100, 1), height=200)
+    audit = MaterialSupport(project, SearchControl())
+    pallet = [Placement(0, 0, 0, 0, False), Placement(1, 100, 0, 0, False),
+              Placement(1, 100, 0, 50, False), Placement(2, 0, 0, 100, False)]
+    assert audit.minimum(pallet) == pytest.approx((0.875, 100))
+    assert audit.minimum([pallet[0]]) is None

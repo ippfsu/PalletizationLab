@@ -15,6 +15,7 @@ from models.kits import incomplete, requirements
 from models.project import OrderItem
 from optimization.mixed import pack, repeat_layer
 from optimization.truck import mixed_load
+from optimization.mixed_support import MaterialSupport
 from visualization.pallet_scene import mixed_color, mixed_scene
 from visualization.viewport import Viewport
 
@@ -218,7 +219,7 @@ class MixedPage(QWidget):
             self.window.truck_page.set_loaded_pallet(None)
         self.pallets = []
         self.selector.setEnabled(False)
-        self.info.setText("Расчёт по габаритам с полной опорой, без чередования A/B.")
+        self.info.setText("Укладка по габаритам. Для DXF проверяется контакт между слоями по материалу.")
         for i in range(len(self.rows)):
             for j in (4, 5, 6, 11):
                 self.cell(i, j, "—")
@@ -266,12 +267,21 @@ class MixedPage(QWidget):
             pallets = edited if edited is not None else result[0]
             counts = Counter()
             loads = []
+            support = MaterialSupport(project, control)
+            contacts = []
+            below = []
             groups = requirements(project)
             broken = set()
             for pallet in pallets:
                 control.checkpoint()
                 loads.append(mixed_load(project, pallet, control=control, prior_counts=counts))
                 per_pallet = Counter(pos.item for pos in pallet)
+                check = edited is not None or any(project.order[i].bundle.mode != "rectangular"
+                                                  for i in per_pallet)
+                contact = support.minimum(pallet) if check else None
+                contacts.append(contact)
+                if contact and contact[0]*100 + 1e-7 < project.optimization.minimum_support_percent:
+                    below.append(len(loads))
                 broken.update(incomplete(groups, per_pallet))
                 counts.update(per_pallet)
             scene = mixed_scene(project, pallets[number-1], control=control) if pallets else None
@@ -289,7 +299,7 @@ class MixedPage(QWidget):
                         if any(left[i] < n for i, n in group.items()):
                             reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
-            return scene, counts, loads, messages
+            return scene, counts, loads, messages, contacts, below
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -298,7 +308,7 @@ class MixedPage(QWidget):
             self.reset_result()
             self.snapshot = project
             self.pallets = edited if edited is not None else result[0]
-            scene, counts, loads, messages = prepared
+            scene, counts, loads, messages, self.contacts, below = prepared
             with QSignalBlocker(self.selector):
                 self.selector.setMaximum(max(1, len(self.pallets)))
                 self.selector.setValue(number)
@@ -309,6 +319,10 @@ class MixedPage(QWidget):
             if messages:
                 self.info.setText(self.info.text() + "  Комплекты: " + ", ".join(messages))
             self.summary = self.info.text()
+            if below:
+                minimum = project.optimization.minimum_support_percent
+                numbers = ", ".join(map(str, below[:10])) + ("…" if len(below) > 10 else "")
+                self.summary += f"   ⚠ Опора ниже {minimum:g} % на паллетах № {numbers}"
             for i, row in enumerate(project.order):
                 qty = row.quantity - counts[i]
                 self.cell(i, 5, counts[i])
@@ -324,7 +338,11 @@ class MixedPage(QWidget):
         self.view.show_pallet_scene(scene)
         self.shown = number
         group = self.rows[self.pallets[number-1][0].item].group
-        self.info.setText(f"{self.summary}   ·   Группа №{group} · на паллете {self.loads[number-1].boxes} коробок")
+        text = f"{self.summary}   ·   Группа №{group} · на паллете {self.loads[number-1].boxes} коробок"
+        contact = self.contacts[number-1]
+        if contact:
+            text += f" · мин. опора по материалу {contact[0]*100:.2f} % на высоте {contact[1]:g} мм"
+        self.info.setText(text)
         counts = Counter(pos.item for pos in self.pallets[number-1])
         for i in range(len(self.rows)):
             self.cell(i, 4, counts[i])
