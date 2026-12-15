@@ -48,3 +48,47 @@ def test_saving_different_dxf_with_same_name_preserves_both_files(tmp_path):
     assert (project_dir / "geometry" / "part.dxf").read_text(encoding="utf-8") == "original"
     restored, _ = load_project(output)
     assert Path(restored.bundle.dxf_source).read_text(encoding="utf-8") == "replacement"
+
+
+def test_changed_inputs_invalidate_signed_single_layout(tmp_path):
+    from storage.results import single_key
+    project = Project()
+    project.results["rectangular_variants"] = [{"name": "A"}]
+    project.results["single_v1"] = single_key(project)
+    project.pallet.width_mm += 10
+    restored, _ = load_project(save_project(project, tmp_path))
+    assert "rectangular_variants" not in restored.results
+
+
+def test_mixed_drawing_moves_with_project_and_changed_content_is_rejected(tmp_path):
+    import pytest
+    from models.project import BundleSettings, OrderItem
+    from storage.results import inputs, read_mixed, seal
+
+    source = Path(__file__).parent / "fixtures" / "l_shape.dxf"
+    bundle = BundleSettings(mode="dxf_bounds", dxf_source=str(source))
+    project = Project(order=[OrderItem("DXF", 1, bundle)])
+    project.results["mixed"] = seal(inputs(project, mixed=True), {
+        "pallets": [[[0, 0, 0, 144, False, True, True]]], "contacts": [None],
+        "number": 1, "layer": 0, "template": [], "reason": "",
+    })
+    path = save_project(project, tmp_path / "before")
+    folder = path.parent.rename(tmp_path / "after")
+    restored, _ = load_project(folder / path.name)
+    assert read_mixed(restored)[0][0][0].flipped
+    Path(restored.order[0].bundle.dxf_source).write_text("changed")
+    with pytest.raises(ValueError):
+        read_mixed(restored)
+
+
+def test_damaged_results_leave_project_settings_intact():
+    from storage.results import read_truck, seal, truck_key
+    import pytest
+
+    project = Project.from_dict(dict(manual_layer=[{}], manual_active=True, results=None, name="Заказ"))
+    assert not project.manual_active and project.name == "Заказ"
+    project.results["single_v1"] = "source"
+    project.results["truck"] = seal(truck_key(project, False), {"boxes": 7})
+    project.results["truck"]["data"]["boxes"] = 8
+    with pytest.raises(ValueError):
+        read_truck(project, False)

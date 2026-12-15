@@ -95,6 +95,10 @@ class Project:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Project":
+        try:
+            manual = [ManualPlacement(**item) for item in data.get("manual_layer", [])]
+        except (TypeError, ValueError, OverflowError):
+            manual = []
         return cls(
             schema_version=int(data.get("schema_version", 1)),
             project_id=str(data.get("project_id") or uuid.uuid4()),
@@ -107,13 +111,13 @@ class Project:
             bundle=BundleSettings(**data.get("bundle", {})),
             truck=TruckSettings(**data.get("truck", {})),
             optimization=OptimizationSettings(**data.get("optimization", {})),
-            results=data.get("results", {}),
-            manual_layer=[ManualPlacement(**item) for item in data.get("manual_layer", [])],
+            results=data["results"] if isinstance(data.get("results"), dict) else {},
+            manual_layer=manual,
             order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]),
                              row.get("kit", 0), row.get("per_kit", 0),
                              row.get("group", 1), row.get("box_quantity", 0))
                    for row in data.get("order", [])],
             box_quantity=int(data.get("box_quantity") or 0),
             auto_quantity=data.get("auto_quantity", False),
-            manual_active=data.get("manual_active", False),
+            manual_active=bool(manual) and data.get("manual_active") is True,
         )

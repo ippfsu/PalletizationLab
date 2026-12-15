@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
                                QAbstractItemView, QSplitter)
 from PySide6.QtCore import Qt
 
+from storage.results import inputs, read_mixed
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.project import OrderItem
@@ -54,6 +55,9 @@ class MixedPage(QWidget):
         edit = QPushButton("Ручная раскладка")
         edit.clicked.connect(self.edit)
         status.addWidget(edit)
+        self.repeat_saved = QPushButton("Повторить сохранённый слой")
+        self.repeat_saved.clicked.connect(self.apply_template)
+        status.addWidget(self.repeat_saved)
         status.addWidget(self.info, 1)
         split = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(split)
@@ -218,12 +222,14 @@ class MixedPage(QWidget):
         if self.window.truck_page.mixed_source:
             self.window.truck_page.set_loaded_pallet(None)
         self.pallets = []
+        self.template = ()
+        self.repeat_saved.hide()
         self.selector.setEnabled(False)
         self.info.setText("Для разных позиций с DXF сравниваются укладка по габаритам, стопки и послойная раскладка.")
         for i in range(len(self.rows)):
             for j in (4, 5, 6, 11):
                 self.cell(i, j, "—")
-        if self.view.drawn_pallet is not None:
+        if self.view.full_scene is not None:
             self.view.clear_layout()
 
     def calculate(self):
@@ -254,15 +260,26 @@ class MixedPage(QWidget):
             return
         if dialog.repeat.isChecked() and dialog.layer.placements:
             template = tuple(dialog.layer.placements)
-            self.run_layout(project, partial(repeat_layer, project, template))
+            self.run_layout(project, partial(repeat_layer, project, template), template=template)
             return
         pallets[number-1] = dialog.layer.positions()
         if not pallets[number-1]:
             pallets.pop(number-1)
             number = max(1, min(number, len(pallets)))
-        self.run_layout(project, None, pallets, number)
+        self.run_layout(project, None, pallets, number, template=self.template)
 
-    def run_layout(self, project, calculate, edited=None, number=1):
+    def apply_template(self):
+        project = deepcopy(self.window._collect_from_widgets())
+        self.run_layout(project, partial(repeat_layer, project, self.template), template=self.template)
+
+    def restore(self):
+        project = deepcopy(self.window.project)
+        pallets, template, contacts, data = read_mixed(project)
+        self.run_layout(project, None, pallets, data["number"], template=template,
+                        restored=data, saved_contacts=contacts)
+
+    def run_layout(self, project, calculate, edited=None, number=1, *, template=(),
+                   restored=None, saved_contacts=None):
         def prepare(result, *, control):
             pallets = edited if edited is not None else result[0]
             counts = Counter()
@@ -278,7 +295,10 @@ class MixedPage(QWidget):
                 per_pallet = Counter(pos.item for pos in pallet)
                 check = edited is not None or any(project.order[i].bundle.mode != "rectangular"
                                                   for i in per_pallet)
-                contact = support.minimum(pallet) if check else None
+                if saved_contacts is not None:
+                    contact = saved_contacts[len(contacts)]
+                else:
+                    contact = support.minimum(pallet) if check else None
                 contacts.append(contact)
                 if contact and contact[0]*100 + 1e-7 < project.optimization.minimum_support_percent:
                     below.append(len(loads))
@@ -299,7 +319,7 @@ class MixedPage(QWidget):
                         if any(left[i] < n for i, n in group.items()):
                             reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
-            return scene, counts, loads, messages, contacts, below
+            return scene, counts, loads, messages, contacts, below, inputs(project, mixed=True)
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -308,7 +328,10 @@ class MixedPage(QWidget):
             self.reset_result()
             self.snapshot = project
             self.pallets = edited if edited is not None else result[0]
-            scene, counts, loads, messages, self.contacts, below = prepared
+            scene, counts, loads, messages, self.contacts, below, self.input_key = prepared
+            self.template = template
+            self.repeat_saved.setVisible(bool(template))
+            self.reason = reason = restored["reason"] if restored else reason
             with QSignalBlocker(self.selector):
                 self.selector.setMaximum(max(1, len(self.pallets)))
                 self.selector.setValue(number)
@@ -330,6 +353,8 @@ class MixedPage(QWidget):
                 self.cell(i, 6, qty if qty >= 0 else f"Сверх заказа: {-qty}")
             if scene:
                 self.display(number, scene)
+                if restored:
+                    self.view.layer_selector.setValue(restored["layer"])
                 self.window.truck_page.set_mixed_loads(loads, project.auto_quantity and len({r.group for r in project.order}) == 1)
 
         self.window.start_calculation("Сборный груз", calculate, done, prepare=prepare)

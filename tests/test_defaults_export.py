@@ -276,3 +276,72 @@ def test_mixed_contact_warning(app, tmp_path, can_reverse, monkeypatch):
     else:
         assert "Опора ниже 95 % на паллетах № 1" in page.info.text()
     window.close()
+
+
+@pytest.mark.parametrize("mixed_source", [True, False])
+def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatch, mixed_source):
+    from copy import deepcopy
+    from unittest.mock import MagicMock
+    from models.mixed_manual import Piece
+
+    window = MainWindow()
+    page, mixed = window.pallet_page, window.mixed_page
+    page.box_quantity.setValue(1287)
+    page.add_to_mixed.click()
+    mixed.calculate()
+    wait_for_calculation(window)
+    pallets = deepcopy(mixed.pallets)
+    pallets[1] = [Placement(0, 77.5, 120, 144, True, True, True)]
+    template = (Piece(77.5, 120, True, 0, True, True),)
+    mixed.run_layout(deepcopy(window.project), None, pallets, 2, template=template)
+    wait_for_calculation(window)
+    mixed.view.layer_selector.setValue(1)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    page.order_selector.setCurrentIndex(1)
+    if mixed_source:
+        window.truck_page.set_mixed_loads(mixed.loads, False)
+    window.calculate_truck()
+    wait_for_calculation(window)
+    expected = window.truck_page.result
+    assert expected.boxes == 1287
+    window.tabs.setCurrentIndex(2)
+    path = tmp_path / "order.json"
+    window._save_to(path)
+    contacts = mixed.contacts
+    window.close()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Повторная оптимизация")
+
+    for name in ("main.optimize_rectangular", "gui.mixed.pack", "gui.mixed.repeat_layer",
+                 "main.load_boxes", "main.optimize_order_truck", "main.optimize_truck"):
+        monkeypatch.setattr(name, forbidden)
+    monkeypatch.setattr("main.QFileDialog.getOpenFileName", lambda *args: (str(path), ""))
+    other = MainWindow()
+    other.open_project()
+    wait_for_calculation(other)
+    restored = other.mixed_page
+    assert restored.pallets == pallets
+    assert restored.contacts == contacts and restored.template == template
+    assert restored.selector.value() == 2 and restored.view.layer_selector.value() == 1
+    assert restored.table.item(0, 11).text() == "1287"
+    assert other.pallet_page.order_selector.currentIndex() == 1
+    assert other.pallet_page.viewport.full_scene.batches[0].size[-1] == 70
+    assert other.tabs.currentIndex() == 2
+    assert other.truck_page.mixed_source == mixed_source
+    assert other.truck_page.result == expected
+    assert other.truck_page.export.isEnabled()
+    monkeypatch.setattr("pyvista.Plotter", MagicMock())
+    monkeypatch.setattr("gui.truck_export.render_pallet",
+                        lambda *args: QImage(32, 32, QImage.Format_RGB32))
+    export_report(other, tmp_path / "report.png", QProgressDialog())
+    assert not QImage(str(tmp_path / "report.png")).isNull()
+    other.pallet_page.pallet_length.setValue(1100)
+    assert not restored.pallets and not other.truck_page.export.isEnabled()
+    other.save_project()
+    other.open_project()
+    wait_for_calculation(other)
+    assert not other.pallet_variants and not other.mixed_page.pallets
+    assert other.truck_page.result is None
+    other.close()

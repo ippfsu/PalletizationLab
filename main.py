@@ -19,6 +19,7 @@ from gui.defaults import DefaultsDialog, read_defaults
 from gui.mixed import MixedPage
 from gui.workspace import PalletWorkspace, TruckWorkspace
 from models.project import Project
+from storage.results import single_key, capture, read_truck
 from storage.project_manager import ensure_projects_root, load_project, save_project
 from geometry.dxf_importer import DxfImportError, import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
@@ -44,6 +45,7 @@ class MainWindow(QMainWindow):
         self.calculation = None
         self.calculation_dialog = None
         self.close_after_calculation = False
+        self.restore_steps = []
         self.resize(1440, 900)
         self.setMinimumSize(1100, 700)
 
@@ -75,6 +77,27 @@ class MainWindow(QMainWindow):
         self._load_into_widgets()
         self._update_title()
         self._load_default_dxf()
+        page = self.pallet_page
+        for field in (page.pallet_length, page.pallet_width, page.max_height, page.base_height,
+                      page.max_overhang, page.support):
+            field.valueChanged.connect(self.mixed_page.reset_result)
+            field.valueChanged.connect(self.mark_single_stale)
+        for field in (page.box_length, page.box_width, page.boxes_count, page.single_height):
+            field.valueChanged.connect(self.mark_single_stale)
+        page.alternate.toggled.connect(self.mark_single_stale)
+        page.bundle_mode.currentIndexChanged.connect(self.mark_single_stale)
+        page.objective.currentIndexChanged.connect(self.mark_single_stale)
+
+    def mark_single_stale(self):
+        if self.box_template is None:
+            return
+        # Keep the last drawing visible when a replacement calculation is cancelled.
+        self.box_template = None
+        self.pallet_page.variant_selector.setEnabled(False)
+        self.pallet_page.order_selector.hide()
+        self.pallet_page.order_summary.setText("Параметры изменены. Пересчитайте паллету.")
+        if not self.truck_page.mixed_source:
+            self.truck_page.set_loaded_pallet(None)
 
     def _load_default_dxf(self):
         if self.dxf_path and not self._restore_dxf_geometry():
@@ -150,14 +173,50 @@ class MainWindow(QMainWindow):
         self.row_defaults = self.defaults["mixed"]
         self.project_file = Path(filename).resolve()
         self.dxf_path = project.bundle.dxf_source if project.bundle.dxf_source else None
+        self.clear_pallet_results()
         self._load_into_widgets()
         self.pallet_page.clear_dxf_geometry()
         if self.dxf_path:
             self._restore_dxf_geometry(show_errors=True)
-        self.restore_pallet_results()
+        self.statusBar().showMessage(f"Открыт проект: {project.name}")
+        self.restore_steps = [self.restore_pallet_results, self.restore_preview]
+        if "mixed" in project.results:
+            self.restore_steps.append(self.mixed_page.restore)
+        self.restore_steps.append(self.restore_truck)
+        self.continue_restore()
         self._update_title()
-        if not project.manual_active:
-            self.statusBar().showMessage(f"Открыт проект: {project.name}")
+
+    def view_setting(self, key):
+        view = self.project.results.get("view")
+        value = view.get(key) if isinstance(view, dict) else None
+        return value if type(value) is int and 0 <= value < 2**31 else 0
+
+    def restore_preview(self):
+        if self.box_template:
+            page = self.pallet_page
+            preview = self.view_setting("preview")
+            if preview < page.order_selector.count():
+                page.order_selector.setCurrentIndex(preview)
+            page.viewport.layer_selector.setValue(self.view_setting("layer"))
+
+    def restore_truck(self):
+        self.tabs.setCurrentIndex(self.view_setting("tab"))
+        truck = self.truck_page
+        view = self.project.results.get("view")
+        if isinstance(view, dict) and view.get("mixed") is False and truck.mixed_source and self.box_template:
+            self.update_box_order(force=True)
+            self.restore_preview()
+        if "truck" in self.project.results and truck.loaded_pallet is not None:
+            truck.show_layout(read_truck(self.project, truck.mixed_source))
+
+    def continue_restore(self):
+        # Each scene needs its own worker. Start the next only after the previous dialog closes.
+        while self.restore_steps and self.calculation is None:
+            step = self.restore_steps.pop(0)
+            try:
+                step()
+            except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+                self.statusBar().showMessage(f"Часть результатов пропущена: {exc}")
 
     def import_dxf(self):
         start = str(Path(self.dxf_path).parent) if self.dxf_path else str(Path.home())
@@ -240,6 +299,7 @@ class MainWindow(QMainWindow):
         self.show_pallet_values(["—"] * self.pallet_page.results_table.rowCount())
 
     def invalidate_geometry_results(self):
+        self.project.results.pop("single_v1", None)
         self.project.results.pop("rectangular_variants", None)
         self.project.results.pop("selected_pallet_variant", None)
         self.project.manual_active = False
@@ -329,6 +389,8 @@ class MainWindow(QMainWindow):
         self.pallet_page.bundle_mode.setCurrentIndex(1)
         self.project.manual_layer = layer.placements
         self.project.manual_active = True
+        self.project.results.pop("rectangular_variants", None)
+        self.project.results.pop("single_v1", None)
         if scene is None:
             self.statusBar().showMessage("Ручная схема пуста.")
             return
@@ -417,6 +479,8 @@ class MainWindow(QMainWindow):
             self.close()
         elif error is not None:
             QMessageBox.warning(self, title, str(error))
+        if not self.close_after_calculation:
+            self.continue_restore()
 
     def closeEvent(self, event):
         if self.calculation is not None:
@@ -556,6 +620,9 @@ class MainWindow(QMainWindow):
         ))
 
     def set_box_template(self, variant, pallet):
+        self.dxf_path = self.dxf_path or self.pallet_page.dxf_source_path
+        self.project.bundle.dxf_source = self.dxf_path
+        self.project.results["single_v1"] = single_key(self.project)
         self.box_template = BoxOrder(pallet, variant.base_height_mm, variant.bundles_per_layer,
                                      variant.bundle_height_mm, variant.boxes_per_bundle)
         self.box_scene = self.pallet_page.viewport.full_scene
@@ -674,6 +741,8 @@ class MainWindow(QMainWindow):
 
     def _save_to(self, filename: Path):
         try:
+            self._collect_from_widgets()
+            capture(self)
             output = save_project(self.project, filename.parent, self.dxf_path, filename=filename.name)
             saved_project, _ = load_project(output)
         except Exception as exc:

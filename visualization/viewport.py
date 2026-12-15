@@ -143,6 +143,9 @@ class Viewport(QFrame):
 
     def show_pallet_scene(self, scene):
         self.full_scene = scene
+        with QSignalBlocker(self.layer_selector):
+            self.layer_selector.setRange(0, scene.layers)
+            self.layer_selector.setValue(0)
         if self.plotter is None:
             self._label.setText(
                 "3D-отображение требует установленного PyVista/VTK.\n"
@@ -150,9 +153,6 @@ class Viewport(QFrame):
             )
             return
         self.drawn_pallet = draw_pallet_scene(self.plotter, scene)
-        with QSignalBlocker(self.layer_selector):
-            self.layer_selector.setRange(0, scene.layers)
-            self.layer_selector.setValue(0)
         self.controls.setVisible(True)
 
     def closeEvent(self, event):

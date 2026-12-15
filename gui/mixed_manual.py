@@ -24,7 +24,7 @@ class MixedDialog(ManualLayerDialog):
         bar = QHBoxLayout()
         self.layout().insertLayout(0, bar)
         self.layout().insertWidget(1, QLabel(
-            "Правки действуют до пересчёта, изменения заказа или закрытия проекта. В JSON они пока не сохраняются."))
+            "После применения сохраните проект (Ctrl+S). Пересчёт или изменение заказа заменит раскладку."))
         self.repeat = QCheckBox("Повторить выбранный слой на всех уровнях и паллетах заказа")
         self.repeat.setChecked(True)
         self.repeat.setToolTip("Заменяет прежнюю раскладку. Программа автоматически уложит остальные позиции.")
