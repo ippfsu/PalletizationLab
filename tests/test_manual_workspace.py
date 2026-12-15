@@ -517,3 +517,45 @@ def test_multilayer_dxf_project(tmp_path, monkeypatch):
     assert page.results_table.item(3, 1).text() == "120"
     assert not page.results_table.isRowHidden(10)
     window.close()
+
+
+def test_repeat_current_reserves_other_pallets_and_keeps_number(monkeypatch, tmp_path):
+    from gui.mixed_manual import MixedDialog
+    from models.mixed_manual import Piece
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.table.cellWidget(0, 3).setValue(67)
+    page.calculate()
+    wait_for_calculation(window)
+    page.selector.setValue(2)
+    wait_for_calculation(window)
+    original = list(page.pallets[0])
+
+    def edit(dialog):
+        assert dialog.repeat.isChecked() and dialog.repeat_order.isChecked()
+        dialog.repeat_order.setChecked(False)
+        dialog.layer.placements[:] = [Piece(100, 50, True)]
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(MixedDialog, "exec", edit)
+    page.edit()
+    wait_for_calculation(window)
+    assert page.selector.value() == 2 and page.pallets[0] == original
+    assert len(page.pallets) == 2
+    assert [(p.x, p.y, p.z, p.rotated) for p in page.pallets[1]] == [
+        (100, 50, z, True) for z in (144, 344, 544)]
+    assert sum(load.boxes for load in page.loads) == 1340
+    assert page.table.item(0, 6).text() == "0"
+    path = tmp_path / "local.json"
+    window._save_to(path)
+    expected = page.pallets
+    with patch("main.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+        window.open_project()
+    wait_for_calculation(window)
+    assert page.pallets == expected and page.shown == 2
+    window.close()

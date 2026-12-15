@@ -17,7 +17,7 @@ def factory():
     data = Project().to_dict()
     return {key: data[key] for key in ("name", "pallet", "bundle", "optimization", "truck",
                                        "auto_quantity", "box_quantity")} | {
-        "mixed": {"quantity": 1, "kit": 0, "per_kit": 0, "repeat": True}}
+        "mixed": {"quantity": 1, "kit": 0, "per_kit": 0, "repeat": True, "repeat_current": True}}
 
 
 def settings():
@@ -28,6 +28,9 @@ def read_defaults():
     data = factory()
     try:
         saved = json.loads(settings().value("defaults/v1", "{}"))
+        mixed = saved.get("mixed", {})
+        if isinstance(mixed, dict) and "repeat_current" not in mixed and mixed.get("repeat") is False:
+            data["mixed"]["repeat_current"] = False
         for key, value in data.items():
             if isinstance(value, dict):
                 for field, initial in value.items():
@@ -122,7 +125,10 @@ class DefaultsDialog(QDialog):
         field("mixed.quantity", "Пачек в новой позиции", integer(1, 1000000))
         field("mixed.kit", "Комплект №", integer(0, 1000000)).setSpecialValueText("Нет")
         field("mixed.per_kit", "Пачек в комплекте", integer(0, 1000000)).setSpecialValueText("Макс")
-        field("mixed.repeat", "Повторять ручной слой на всех паллетах", QCheckBox())
+        current = field("mixed.repeat_current", "Повторять слой на всех уровнях текущей паллеты", QCheckBox())
+        whole = field("mixed.repeat", "Повторять слой на всех уровнях и паллетах заказа", QCheckBox())
+        current.toggled.connect(whole.setEnabled)
+        whole.setEnabled(current.isChecked())
 
         form = tab("Кузов")
         field("truck.length_mm", "Длина")

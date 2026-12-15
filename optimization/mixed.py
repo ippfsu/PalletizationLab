@@ -114,7 +114,7 @@ def pack(project, *, control, template=()):
     return pallets, remaining
 
 
-def _pack_group(project, *, control, template):
+def _pack_group(project, *, control, template, available=None):
     p = project.pallet
     dimensions = [p.length_mm, p.width_mm, p.base_height_mm,
                   p.max_total_height_mm, p.max_overhang_mm]
@@ -146,7 +146,8 @@ def _pack_group(project, *, control, template):
     groups = requirements(project)
     if groups or template:
         return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,
-                          quantities, control, template, deck_only)
+                          quantities if available is None else available, control, template, deck_only,
+                          single=available is not None)
 
     auto = project.auto_quantity
     total = sum(quantities)
@@ -252,7 +253,7 @@ def _center_kit_load(project, items, control):
     return [replace(pos, x=pos.x+dx, y=pos.y+dy) for pos in items]
 
 
-def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template, deck_only):
+def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template, deck_only, *, single=False):
     """Commit a pallet only after a trial has placed every reserved kit member."""
     auto = project.auto_quantity
     remaining = quantities.copy()
@@ -349,7 +350,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 if support:
                     current = support.improve(current)
             pallets.append(current)
-            if auto:
+            if auto or single:
                 break
             for pos in current:
                 remaining[pos.item] -= 1
@@ -486,3 +487,29 @@ def _columns(template, pending, needed, sizes, scale, root, base, limit, control
 
 def repeat_layer(project, template, *, control):
     return pack(project, control=control, template=tuple(template))
+
+def repeat_current(project, pallets, number, template, *, control):
+    """Replace one physical pallet, keeping other pallets and their stock reserved."""
+    from collections import Counter
+
+    group = project.order[template[0].item].group
+    ids = [i for i, row in enumerate(project.order) if row.group == group]
+    local = {i: j for j, i in enumerate(ids)}
+    if any(piece.item not in local for piece in template):
+        raise ValueError("На одной паллете разрешена только одна группа.")
+    reserved = Counter()
+    for n, pallet in enumerate(pallets, 1):
+        control.checkpoint()
+        if n != number:
+            reserved.update(pos.item for pos in pallet)
+    subset = replace(project, order=[project.order[i] for i in ids])
+    available = [max(0, project.order[i].quantity-reserved[i]) for i in ids]
+    layer = tuple(replace(piece, item=local[piece.item]) for piece in template)
+    result, _ = _pack_group(subset, control=control, template=layer, available=available)
+    control.checkpoint()
+    if not result or not set(local[p.item] for p in template).issubset(pos.item for pos in result[0]):
+        raise ValueError("Не хватает свободных пачек или полного комплекта для выбранного слоя. "
+                         "Прежняя раскладка сохранена.")
+    updated = list(pallets)
+    updated[number-1] = [replace(pos, item=ids[pos.item]) for pos in result[0]]
+    return updated, None

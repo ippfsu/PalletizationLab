@@ -15,7 +15,7 @@ from gui.workspace import NoWheelComboBox
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.project import OrderItem
-from optimization.mixed import pack, repeat_layer
+from optimization.mixed import pack, repeat_layer, repeat_current
 from optimization.truck import mixed_load
 from optimization.mixed_support import MaterialSupport
 from visualization.pallet_scene import mixed_color, mixed_scene
@@ -277,7 +277,9 @@ class MixedPage(QWidget):
         pallets = list(self.pallets) or [[]]
         try:
             dialog = MixedDialog(project, pallets[number-1], self)
-            dialog.repeat.setChecked(self.window.row_defaults["repeat"])
+            defaults = self.window.row_defaults
+            dialog.repeat.setChecked(defaults["repeat_current"])
+            dialog.repeat_order.setChecked(defaults["repeat_current"] and defaults["repeat"])
         except Exception as error:
             QMessageBox.warning(self, "Ошибка чтения пачки", str(error))
             return
@@ -285,7 +287,11 @@ class MixedPage(QWidget):
             return
         if dialog.repeat.isChecked() and dialog.layer.placements:
             template = tuple(dialog.layer.placements)
-            self.run_layout(project, partial(repeat_layer, project, template), template=template)
+            if dialog.repeat_order.isChecked():
+                self.run_layout(project, partial(repeat_layer, project, template), template=template)
+            else:
+                calculate = partial(repeat_current, project, pallets, number, template)
+                self.run_layout(project, calculate, number=number, template=self.template, local_edit=True)
             return
         pallets[number-1] = dialog.layer.positions()
         if not pallets[number-1]:
@@ -304,7 +310,7 @@ class MixedPage(QWidget):
                         restored=data, saved_contacts=contacts)
 
     def run_layout(self, project, calculate, edited=None, number=1, *, template=(),
-                   restored=None, saved_contacts=None):
+                   restored=None, saved_contacts=None, local_edit=False):
         def prepare(result, *, control):
             pallets = edited if edited is not None else result[0]
             counts = Counter()
@@ -330,7 +336,7 @@ class MixedPage(QWidget):
                 else:
                     ranges.append((number_in_order, number_in_order))
                 previous = signature
-                check = edited is not None or any(project.order[i].bundle.mode != "rectangular"
+                check = local_edit or edited is not None or any(project.order[i].bundle.mode != "rectangular"
                                                   for i in per_pallet)
                 if saved_contacts is not None:
                     contact = saved_contacts[len(contacts)]

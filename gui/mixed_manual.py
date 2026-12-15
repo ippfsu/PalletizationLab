@@ -25,13 +25,18 @@ class MixedDialog(ManualLayerDialog):
         self.layout().insertLayout(0, bar)
         self.layout().insertWidget(1, QLabel(
             "После применения сохраните проект (Ctrl+S). Пересчёт или изменение заказа заменит раскладку."))
-        self.repeat = QCheckBox("Повторить выбранный слой на всех уровнях и паллетах заказа")
+        self.repeat = QCheckBox("Повторить на всех уровнях текущей паллеты")
         self.repeat.setChecked(True)
-        self.repeat.setToolTip("Заменяет прежнюю раскладку. Программа автоматически уложит остальные позиции.")
+        self.repeat_order = QCheckBox("Повторить на всех уровнях и паллетах заказа")
+        self.repeat_order.setChecked(True)
+        self.repeat_order.setToolTip("Пересчитать весь заказ по выбранному слою.")
         self.layout().insertWidget(2, self.repeat)
         self.repeat_note = QLabel()
         self.repeat_note.setWordWrap(True)
-        self.layout().insertWidget(3, self.repeat_note)
+        self.layout().insertWidget(3, self.repeat_order)
+        self.layout().insertWidget(4, self.repeat_note)
+        self.repeat.toggled.connect(self.limit_repeat)
+        self.repeat_order.toggled.connect(self.update_note)
         self.repeat.toggled.connect(self.update_note)
         self.types = QComboBox()
         self.level = QComboBox()
@@ -50,6 +55,11 @@ class MixedDialog(ManualLayerDialog):
         self.types.currentIndexChanged.connect(self.choose_type)
         self.update_levels()
 
+    def limit_repeat(self, checked):
+        if not checked:
+            self.repeat_order.setChecked(False)
+        self.repeat_order.setEnabled(checked)
+
     def update_note(self):
         if not self.repeat.isChecked():
             text = "Изменится только текущая паллета. Уровни редактируются независимо."
@@ -57,7 +67,8 @@ class MixedDialog(ManualLayerDialog):
             text = "Слой пуст. Для повтора выберите заполненный уровень или добавьте пачки."
         else:
             text = f"Слой на высоте {self.layer.z:g} мм заменит прежнюю схему начиная с настила."
-            text += " Остальные позиции будут уложены автоматически."
+            text += (" Будет пересчитан весь заказ." if self.repeat_order.isChecked()
+                     else " Изменится только текущая паллета. Остальные паллеты сохранятся.")
         groups = requirements(self.layer.project)
         unbalanced = []
         if groups and not (self.repeat.isChecked() and self.layer.placements):
