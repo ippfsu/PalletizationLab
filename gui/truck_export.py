@@ -4,6 +4,8 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
+from optimization.box_order import shipment_types
+from visualization.box_order import trim_scene
 from optimization.search_control import SearchControl, SearchStopped
 from visualization.pallet_scene import mixed_scene
 from visualization.truck_report import compose_report, group_pallets, render_pallet, save_report
@@ -17,6 +19,9 @@ def export_report(window, path, progress):
     mixed = window.mixed_page if truck.mixed_source else None
     labels, sources = group_pallets(result, mixed.pallets if mixed else None)
     loads = [truck.order_loads[i] if truck.order_loads else truck.loaded_pallet for i in sources]
+    if truck.box_order:
+        labels, loads = shipment_types(truck.box_order, result)
+        sources = list(range(len(loads)))
     dimensions = truck.length.value(), truck.width.value(), truck.height.value()
     progress.setRange(0, len(sources)+1)
     progress.setValue(0)
@@ -29,6 +34,8 @@ def export_report(window, path, progress):
                 raise SearchStopped
             if mixed:
                 scene = mixed_scene(mixed.snapshot, mixed.pallets[sources[index]], control=SearchControl())
+            elif truck.box_order:
+                scene = trim_scene(window.box_scene, loads[index].boxes, truck.box_order.per_bundle)
             else:
                 scene = window.pallet_page.viewport.full_scene
             return render_pallet(plotter, scene)

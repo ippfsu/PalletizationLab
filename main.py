@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from geometry.dxf_importer import DxfImportError, import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
 from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
+from optimization.box_order import BoxOrder, load_boxes
+from visualization.box_order import trim_scene
 from optimization.polygonal import optimize_polygonal
 from optimization.polygonal_stack import optimize_polygonal_stack
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
@@ -61,6 +64,10 @@ class MainWindow(QMainWindow):
         self.truck_page.calculate.clicked.connect(self.calculate_truck)
         self.truck_page.export.clicked.connect(self.export_truck)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
+        self.box_template = None
+        self.pallet_page.box_quantity.valueChanged.connect(self.update_box_order)
+        self.pallet_page.order_selector.currentIndexChanged.connect(self.preview_order)
+        self.truck_page.height.valueChanged.connect(self.update_box_order)
         self.pallet_variants = []
         self.pallet_variant_mode = "rectangular"
         self.statusBar().showMessage("Готово. Выберите геометрию пачки и способ расчёта.")
@@ -221,6 +228,10 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Ошибка проверки DXF", str(exc))
 
     def clear_pallet_results(self):
+        self.box_template = None
+        self.box_scene = None
+        self.pallet_page.order_summary.clear()
+        self.pallet_page.order_selector.hide()
         self.truck_page.set_loaded_pallet(None)
         self.pallet_variants = []
         self.populate_variants()
@@ -333,7 +344,7 @@ class MainWindow(QMainWindow):
             f"{support:.1f} % (нижний слой на паллете)",
         ])
         left, right, front, back = edges
-        self.truck_page.set_loaded_pallet(LoadedPallet(
+        self.set_box_template(layer, LoadedPallet(
             layer.pallet_length_mm + left + right,
             layer.pallet_width_mm + front + back,
             layer.base_height_mm + layer.layers * layer.bundle_height_mm,
@@ -348,7 +359,7 @@ class MainWindow(QMainWindow):
 
     def show_pallet_values(self, values):
         table = self.pallet_page.results_table
-        for row in (9, 10):
+        for row in range(5, table.rowCount()):
             table.setRowHidden(row, len(values) <= row or values[row] == "—")
         for row, value in enumerate(values):
             table.item(row, 1).setText(value)
@@ -536,12 +547,75 @@ class MainWindow(QMainWindow):
             values.extend([f"{variant.pallet_support_percent:.2f} %", variant.stack_note])
         self.show_pallet_values(values)
         self.project.results["selected_pallet_variant"] = index
-        self.truck_page.set_loaded_pallet(LoadedPallet(
+        self.set_box_template(variant, LoadedPallet(
             variant.pallet_length_mm + metrics.overhang_left_mm + metrics.overhang_right_mm,
             variant.pallet_width_mm + metrics.overhang_front_mm + metrics.overhang_back_mm,
             variant.total_height_mm,
             variant.total_boxes,
         ))
+
+    def set_box_template(self, variant, pallet):
+        self.box_template = BoxOrder(pallet, variant.base_height_mm, variant.bundles_per_layer,
+                                     variant.bundle_height_mm, variant.boxes_per_bundle)
+        self.box_scene = self.pallet_page.viewport.full_scene
+        table = self.pallet_page.results_table
+        self.template_stats = [table.item(i, 1).text() if not table.isRowHidden(i) else "—"
+                               for i in range(5, table.rowCount())]
+        self.update_box_order(force=True)
+
+    def update_box_order(self, *_args, force=False):
+        if self.box_template is None:
+            return
+        page, truck = self.pallet_page, self.truck_page
+        quantity = page.box_quantity.value()
+        order = replace(self.box_template, quantity=quantity)
+        self.box_plan = order.for_height(truck.height.value()) or order
+        plan = self.box_plan
+        selector = page.order_selector
+        selector.blockSignals(True)
+        selector.clear()
+        if not quantity or quantity >= plan.template.boxes:
+            selector.addItem("Полная паллета", plan.template.boxes)
+        if quantity % plan.template.boxes:
+            selector.addItem(f"Последняя паллета №{plan.pallet_count}", plan.last.boxes)
+        selector.blockSignals(False)
+        selector.setVisible(selector.count() > 1)
+        if quantity:
+            summary = (f"Заказ · {quantity} коробок, паллет · {plan.pallet_count}\n"
+                       f"Последняя паллета · {plan.last.boxes} коробок")
+            if quantity % plan.per_bundle:
+                summary += f"\nНеполная пачка · {quantity % plan.per_bundle} коробок"
+        else:
+            summary = "Максимальное заполнение одной машины"
+        page.order_summary.setText(summary)
+        self.preview_order()
+        if force or not truck.mixed_source:
+            first = plan.load(selector.itemData(0))
+            truck.set_loaded_pallet(first)
+            truck.box_order = plan
+            truck.source.setText(summary + "\n" + truck.source.text())
+
+    def preview_order(self, *_args):
+        page = self.pallet_page
+        boxes = page.order_selector.currentData()
+        if self.box_template is None or not boxes:
+            return
+        plan = self.box_plan
+        scene = trim_scene(self.box_scene, boxes, plan.per_bundle)
+        if page.viewport.full_scene is not scene:
+            page.viewport.show_pallet_scene(scene)
+        values = [min(scene.bundles_per_layer, scene.bundle_count), scene.layers,
+                  scene.bundle_count, boxes, f"{plan.load(boxes).height_mm:g} мм"]
+        # Coverage and support of the full template do not describe an incomplete layer.
+        if scene.bundle_count % plan.layer_size:
+            values.extend(["—"] * len(self.template_stats))
+        else:
+            values.extend(self.template_stats)
+        for row, value in enumerate(values):
+            page.results_table.item(row, 1).setText(str(value))
+            page.results_table.item(row, 1).setToolTip(str(value))
+            if row >= 5:
+                page.results_table.setRowHidden(row, value == "—")
 
     def export_truck(self):
         from gui.truck_export import export_dialog
@@ -554,7 +628,9 @@ class MainWindow(QMainWindow):
         self.truck_page.write_project(self.project)
         truck = self.project.truck
         dimensions = dict(length_mm=truck.length_mm, width_mm=truck.width_mm, height_mm=truck.height_mm)
-        if self.truck_page.order_loads:
+        if self.truck_page.box_order:
+            calculate = partial(load_boxes, order=self.truck_page.box_order, **dimensions)
+        elif self.truck_page.order_loads:
             calculate = partial(optimize_order_truck, loads=self.truck_page.order_loads, **dimensions)
         else:
             calculate = partial(optimize_truck, count=truck.pallet_count, pallet=pallet, **dimensions)

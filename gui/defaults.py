@@ -9,14 +9,14 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 
 from geometry.dxf_importer import import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
-from gui.workspace import NoWheelComboBox, NoWheelSpinBox, number
+from gui.workspace import BoxQuantity, NoWheelComboBox, NoWheelSpinBox, number
 from models.project import Project
 
 
 def factory():
     data = Project().to_dict()
     return {key: data[key] for key in ("name", "pallet", "bundle", "optimization", "truck",
-                                       "auto_quantity")} | {
+                                       "auto_quantity", "box_quantity")} | {
         "mixed": {"quantity": 1, "kit": 0, "per_kit": 0, "repeat": True}}
 
 
@@ -96,6 +96,7 @@ class DefaultsDialog(QDialog):
         field("bundle.box_width_mm", "Ширина коробки")
         field("bundle.single_box_height_mm", "Высота одной коробки")
         field("bundle.boxes_per_bundle", "Коробок в пачке", integer(1, 100000))
+        field("box_quantity", "Количество коробок", BoxQuantity())
         self.dxf_label = QLabel()
         self.dxf_label.setWordWrap(True)
         form.addRow("Исходный DXF", self.dxf_label)
@@ -127,7 +128,7 @@ class DefaultsDialog(QDialog):
         field("truck.length_mm", "Длина")
         field("truck.width_mm", "Ширина")
         field("truck.height_mm", "Высота")
-        field("truck.pallet_count", "Паллет к загрузке", integer(1, 1000))
+        field("truck.pallet_count", "Паллет при автоподборе смешанного заказа", integer(1, 1000))
         buttons = QDialogButtonBox()
         buttons.addButton("Заводские значения", QDialogButtonBox.ResetRole).clicked.connect(
             lambda: self.populate(factory()))

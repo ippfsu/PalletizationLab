@@ -74,6 +74,7 @@ class Project:
 
     order: list[OrderItem] = field(default_factory=list)
     auto_quantity: bool = False
+    box_quantity: int = 0  # zero means fill one truck
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -97,6 +98,7 @@ class Project:
             order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]),
                              row.get("kit", 0), row.get("per_kit", 0))
                    for row in data.get("order", [])],
+            box_quantity=int(data.get("box_quantity") or 0),
             auto_quantity=data.get("auto_quantity", False),
             manual_active=data.get("manual_active", False),
         )

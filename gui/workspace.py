@@ -21,6 +21,18 @@ class NoWheelSpinBox(QSpinBox):
         event.ignore()
 
 
+class BoxQuantity(NoWheelSpinBox):
+    def __init__(self):
+        super().__init__()
+        self.setRange(0, 2147483647)
+        self.setSpecialValueText("Максимум в машину")
+        self.setToolTip("Общий заказ в коробках. Очистите поле или введите 0 для заполнения машины.")
+        self.setKeyboardTracking(False)
+
+    def fixup(self, text):
+        return "0" if not text.strip() else super().fixup(text)
+
+
 class NoWheelComboBox(QComboBox):
     def wheelEvent(self, event):
         event.ignore()
@@ -92,11 +104,13 @@ class PalletWorkspace(QWidget):
         self.import_dxf_button = QPushButton("Импортировать DXF…")
         self.preview_dxf_button = QPushButton("Проверить геометрию…")
         self.preview_dxf_button.setEnabled(True)
+        self.box_quantity = BoxQuantity()
         bundle_form.addRow("Геометрия", self.bundle_mode)
         bundle_form.addRow("Длина коробки", self.box_length)
         bundle_form.addRow("Ширина коробки", self.box_width)
         bundle_form.addRow("Высота одной коробки", self.single_height)
         bundle_form.addRow("Коробок в пачке", self.boxes_count)
+        bundle_form.addRow("Количество коробок", self.box_quantity)
         bundle_form.addRow("DXF", self.dxf_label)
         bundle_form.addRow("", self.import_dxf_button)
         bundle_form.addRow("", self.preview_dxf_button)
@@ -132,6 +146,12 @@ class PalletWorkspace(QWidget):
         self.variant_selector.setEnabled(False)
         self.variant_selector.addItem("Варианты укладки появятся после расчёта")
         left_layout.addWidget(self.variant_selector)
+        self.order_summary = QLabel()
+        self.order_summary.setWordWrap(True)
+        self.order_selector = NoWheelComboBox()
+        self.order_selector.hide()
+        left_layout.addWidget(self.order_summary)
+        left_layout.addWidget(self.order_selector)
         left_layout.addStretch(1)
 
         right = QWidget()
@@ -224,6 +244,7 @@ class PalletWorkspace(QWidget):
         self.box_width.setValue(project.bundle.box_width_mm)
         self.single_height.setValue(project.bundle.single_box_height_mm)
         self.boxes_count.setValue(project.bundle.boxes_per_bundle)
+        self.box_quantity.setValue(project.box_quantity)
         self.alternate.setChecked(project.optimization.alternate_layers)
         self.support.setValue(project.optimization.minimum_support_percent)
         self.time_limit.setValue(project.optimization.time_limit_seconds)
@@ -244,6 +265,7 @@ class PalletWorkspace(QWidget):
         project.bundle.box_length_mm = self.box_length.value()
         project.bundle.box_width_mm = self.box_width.value()
         project.bundle.single_box_height_mm = self.single_height.value()
+        project.box_quantity = self.box_quantity.value()
         project.bundle.boxes_per_bundle = self.boxes_count.value()
         project.bundle.dxf_candidate_index = self.dxf_candidate_index
         project.optimization.alternate_layers = self.alternate.isChecked()
@@ -303,9 +325,10 @@ class TruckWorkspace(QWidget):
         self.set_loaded_pallet(None)
 
     def set_loaded_pallet(self, pallet):
+        self.box_order = None
         self.mixed_source = False
         self.order_loads = ()
-        self.truck_form.setRowVisible(self.pallet_count, True)
+        self.truck_form.setRowVisible(self.pallet_count, False)
         self.loaded_pallet = pallet
         self.calculate.setEnabled(pallet is not None)
         if pallet is None:
@@ -320,6 +343,7 @@ class TruckWorkspace(QWidget):
         self.set_loaded_pallet(loads[0])
         self.mixed_source = True
         if auto:
+            self.truck_form.setRowVisible(self.pallet_count, True)
             self.source.setText("Смешанный заказ · автоподбор" + "\n" + self.source.text())
             return
         self.order_loads = tuple(loads)
@@ -339,9 +363,16 @@ class TruckWorkspace(QWidget):
         self.result = result
         self.export.setEnabled(bool(result.placements))
         self.plan.draw(self.length.value(), self.width.value(), result.placements, result.numbers)
-        text = (f"Загружено паллет: {len(result.placements)} · Осталось: {result.remaining}\n"
+        rest = "" if self.box_order and not self.box_order.quantity else f" · Осталось: {result.remaining}"
+        text = (f"Загружено паллет: {len(result.placements)}{rest}\n"
                 f"Загружено коробок: {result.boxes}\n"
                 f"Занято на полу: {result.area_mm2 / 1_000_000:.2f} м² ({result.fill_percent:.1f} %)")
+        if self.box_order:
+            quantity = self.box_order.quantity
+            if quantity:
+                text += f"\nЗаказано коробок: {quantity} · Осталось коробок: {quantity-result.boxes}"
+                if result.placements and quantity == result.boxes:
+                    text += f"\nНа последней паллете: {self.box_order.last.boxes} коробок"
         if result.notice:
             text += "\n" + result.notice
         self.summary.setText(text)

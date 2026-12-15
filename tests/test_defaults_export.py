@@ -167,3 +167,45 @@ def test_mixed_report_uses_actual_loaded_numbers(app, monkeypatch, tmp_path):
     assert captured == [1]
     assert page.selector.value() == 1
     window.close()
+
+
+def test_quantity_controls_preview_truck_and_export(app, monkeypatch, tmp_path):
+    window = MainWindow()
+    page, truck = window.pallet_page, window.truck_page
+    page.box_quantity.setValue(1287)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    assert not truck.pallet_count.isVisibleTo(truck)
+    assert page.order_selector.count() == 2
+    page.order_selector.setCurrentIndex(1)
+    scene = page.viewport.full_scene
+    assert scene.bundle_count == 1 and scene.batches[0].size[2] == 70
+    assert page.results_table.item(3, 1).text() == "7"
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert truck.result.boxes == 1287 and len(truck.result.placements) == 2
+    captured = []
+
+    def picture(plotter, scene):
+        captured.append(scene.bundle_count)
+        return QImage(32, 32, QImage.Format_RGB32)
+
+    from unittest.mock import MagicMock
+    monkeypatch.setattr("pyvista.Plotter", MagicMock())
+    monkeypatch.setattr("gui.truck_export.render_pallet", picture)
+    export_report(window, tmp_path / "order.png", QProgressDialog())
+    assert captured == [64, 1]
+    assert page.viewport.full_scene is scene
+    truck.length.setValue(1200)
+    truck.width.setValue(800)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert truck.result.boxes == 1280 and "Осталось коробок: 7" in truck.summary.text()
+    page.box_quantity.setValue(0)
+    assert truck.result is None
+    truck.length.setValue(48000)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert len(truck.result.placements) == 40
+    assert truck.result.boxes == 51200
+    window.close()
