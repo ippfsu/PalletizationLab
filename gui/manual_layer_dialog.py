@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
     QPushButton, QVBoxLayout,
@@ -29,15 +29,54 @@ class LayerView(QGraphicsView):
         self.editor = editor
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.drag_origin = None
+        self.pan_origin = None
+        self.content = QRectF()
+        self.auto_fit = True
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setToolTip("Колесо — масштаб, зажатое колесо — панорама, Home — вся схема")
         self.setMinimumSize(550, 380)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        if self.auto_fit:
+            self.fit_content()
+
+    def fit_content(self):
+        if self.content.isEmpty() or self.drag_origin is not None:
+            return
+        self.auto_fit = True
+        self.fitInView(self.content, Qt.AspectRatioMode.KeepAspectRatio)
+        self.centerOn(self.content.center())
+        self.base_scale = self.transform().m11()
+        self.editor.zoom_label.setText("100%")
+
+    def wheelEvent(self, event):
+        if self.drag_origin is not None or self.pan_origin is not None:
+            return
+        steps = event.angleDelta().y() / 120
+        if not steps:
+            return
+        self.auto_fit = False
+        point = event.position().toPoint()
+        anchor = self.mapToScene(point)
+        zoom = self.transform().m11() / self.base_scale
+        target = min(64., max(.25, zoom * 1.2**steps))
+        self.scale(target / zoom, target / zoom)
+        center = self.mapToScene(self.viewport().rect().center())
+        self.centerOn(center + anchor - self.mapToScene(point))
+        self.editor.zoom_label.setText(f"{target:.0%}")
+        event.accept()
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton and self.drag_origin is None:
+            self.pan_origin = event.position().toPoint()
+            self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self.pan_origin is not None:
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mousePressEvent(event)
         point = event.position().toPoint()
@@ -51,13 +90,23 @@ class LayerView(QGraphicsView):
         self.editor.redraw()
 
     def mouseMoveEvent(self, event):
-        if self.drag_origin is not None:
+        if self.pan_origin is not None:
+            self.auto_fit = False
+            point = event.position().toPoint()
+            move = point - self.pan_origin
+            self.pan_origin = point
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - move.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - move.y())
+        elif self.drag_origin is not None:
             self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.drag_origin)
         else:
             super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.drag_origin is not None:
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self.pan_origin = None
+            self.viewport().unsetCursor()
+        elif event.button() == Qt.MouseButton.LeftButton and self.drag_origin is not None:
             delta = self.mapToScene(event.position().toPoint()) - self.drag_origin
             self.drag_origin = None
             self.editor.finish_move(delta)
@@ -69,6 +118,7 @@ class ManualLayerDialog(QDialog):
     def __init__(self, layer, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Ручная укладка DXF — вид сверху")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(820, 650)
         self.layer = layer
         self.invalid = set()
@@ -90,6 +140,13 @@ class ManualLayerDialog(QDialog):
             button.clicked.connect(action)
             buttons.addWidget(button)
         self.view = LayerView(self)
+        self.zoom_label = QLabel("100%")
+        buttons.addWidget(self.zoom_label)
+        fit = QPushButton("Вся схема")
+        fit.setToolTip("Показать всю схему (Home)")
+        fit.clicked.connect(self.view.fit_content)
+        buttons.addWidget(fit)
+        QShortcut(Qt.Key.Key_Home, self, activated=self.view.fit_content)
         layout.addWidget(self.view)
         self.info = QLabel()
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
@@ -106,7 +163,9 @@ class ManualLayerDialog(QDialog):
         layout.addWidget(self.actions)
         self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
 
-    def redraw(self, moving=None):
+    def redraw(self):
+        self.items_by_index = {}
+        self.snap_bounds = []
         scene = self.view.scene()
         scene.clear()
         pen = QPen(QColor("#74839a"))
@@ -119,16 +178,19 @@ class ManualLayerDialog(QDialog):
         self.draw_context(scene)
         for index, placement in enumerate(self.layer.placements):
             selected = index == self.selected
-            preview = moving is not None and selected
-            shown = moving if preview else placement
-            color = self.fill_color(shown, selected)
+            color = self.fill_color(placement, selected)
             pen = QPen(QColor("#36516d"))
             if index in self.invalid:
                 pen = QPen(QColor("#bc1929"), 3)
             pen.setCosmetic(True)
-            item = scene.addPath(outline_path(self.layer.profile(shown)), pen, QBrush(QColor(color)))
+            shape = self.layer.profile(placement)
+            self.snap_bounds.append(shape.bounds)
+            item = scene.addPath(outline_path(shape), pen, QBrush(QColor(color)))
+            self.items_by_index[index] = item
             item.setData(0, index)
             item.setZValue(2 if selected else 1)
+        self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
+        self.snap_bounds.extend(self.context_bounds())
         for button in (self.rotate_button, self.duplicate_button, self.remove_button):
             button.setEnabled(self.selected is not None)
         self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}")
@@ -152,7 +214,9 @@ class ManualLayerDialog(QDialog):
         self.apply_placement(placement, None)
 
     def preview_move(self, delta):
-        self.redraw(self.moved_placement(delta))
+        current = self.layer.placements[self.selected]
+        moved = self.moved_placement(delta)
+        self.items_by_index[self.selected].setPos(moved.x_mm-current.x_mm, current.y_mm-moved.y_mm)
 
     def moved_placement(self, delta):
         current = self.layer.placements[self.selected]
@@ -164,12 +228,13 @@ class ManualLayerDialog(QDialog):
         return ()
 
     def snap(self, placement, skip=None):
-        x0, y0, x1, y1 = self.layer.profile(placement).bounds
-        width, height = x1 - x0, y1 - y0
-        bounds = [self.layer.pallet.bounds, self.layer.envelope.bounds]
-        bounds.extend(self.layer.profile(p).bounds for index, p in enumerate(self.layer.placements)
-                      if index != skip)
-        bounds.extend(self.context_bounds())
+        x0, y0 = placement.x_mm, placement.y_mm
+        left, bottom, right, top = (self.snap_bounds[skip] if skip is not None
+                                    else self.layer.profile(placement).bounds)
+        width, height = right - left, top - bottom
+        bounds = self.snap_bounds.copy()
+        if skip is not None:
+            del bounds[skip]
         xs = [x for left, _, right, _ in bounds for x in (left, right, left - width, right - width)]
         ys = [y for _, bottom, _, top in bounds for y in (bottom, top, bottom - height, top - height)]
         tolerance = 5 / self.view.transform().m11()
@@ -183,6 +248,7 @@ class ManualLayerDialog(QDialog):
 
     def finish_move(self, delta):
         if delta.isNull():
+            self.items_by_index[self.selected].setPos(0, 0)
             return
         self.apply_placement(self.moved_placement(delta), self.selected)
 
@@ -220,9 +286,12 @@ class ManualLayerDialog(QDialog):
         y1 = max(b[3] for b in bounds)
         padding = max(x1 - x0, y1 - y0) * 0.06
         rect = QRectF(x0 - padding, -y1 - padding, x1 - x0 + 2 * padding, y1 - y0 + 2 * padding)
-        if rect != self.view.sceneRect():
-            self.view.setSceneRect(rect)
-            self.view.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        if rect != self.view.content:
+            self.view.content = rect
+            margin = max(rect.width(), rect.height()) * 5
+            self.view.setSceneRect(rect.adjusted(-margin, -margin, margin, margin))
+            if self.view.auto_fit:
+                self.view.fit_content()
         self.edit_message = message
         self.update_validation()
 
