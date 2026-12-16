@@ -3,11 +3,11 @@
 from collections import deque
 from dataclasses import replace
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout,
+    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox,
 )
 
 from shapely import STRtree, affinity, box, shortest_line
@@ -35,6 +35,8 @@ class LayerView(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.drag_origin = None
         self.pan_origin = None
+        self.frame_origin = None
+        self.band = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
         self.content = QRectF()
         self.auto_fit = True
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
@@ -109,6 +111,10 @@ class LayerView(QGraphicsView):
                 self.editor.selection.symmetric_difference_update({index})
                 self.editor.redraw()
             return
+        if index is None:
+            self.frame_origin = point
+            self.band.setGeometry(QRect(point, point))
+            self.band.show()
         if index not in self.editor.selection:
             self.editor.selected = index
         self.drag_origin = location if self.editor.selected is not None else None
@@ -122,6 +128,8 @@ class LayerView(QGraphicsView):
             self.pan_origin = point
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - move.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - move.y())
+        elif self.frame_origin is not None:
+            self.band.setGeometry(QRect(self.frame_origin, event.position().toPoint()).normalized())
         elif self.drag_origin is not None:
             self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.drag_origin, event.modifiers())
         else:
@@ -131,6 +139,13 @@ class LayerView(QGraphicsView):
         if event.button() == Qt.MouseButton.MiddleButton:
             self.pan_origin = None
             self.viewport().unsetCursor()
+        elif event.button() == Qt.MouseButton.LeftButton and self.frame_origin is not None:
+            rect = QRect(self.frame_origin, event.position().toPoint()).normalized()
+            self.band.hide()
+            self.frame_origin = None
+            self.editor.selection = {item.data(0) for item in self.items(rect, Qt.ItemSelectionMode.ContainsItemShape)
+                                     if item.data(0) is not None}
+            self.editor.redraw()
         elif event.button() == Qt.MouseButton.LeftButton and self.drag_origin is not None:
             delta = self.mapToScene(event.position().toPoint()) - self.drag_origin
             self.drag_origin = None
@@ -228,6 +243,11 @@ class ManualLayerDialog(QDialog):
             self.contact_buttons.append(button)
             contact.addWidget(button)
         contact.addStretch()
+        self.block_button = QPushButton("Повторить блок…")
+        self.block_button.clicked.connect(self.repeat_dialog)
+        contact.addWidget(self.block_button)
+        for key in ("Ctrl+A", "Ctrl+Ф"):
+            QShortcut(key, self, activated=self.select_all)
         self.info = QLabel()
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
         self.status.setWordWrap(True)
@@ -322,8 +342,8 @@ class ManualLayerDialog(QDialog):
         self.redo_button.setEnabled(bool(self.redo_stack))
         self.flip_button.setEnabled(len(self.selection) == 1 and
                                     self.layer.can_flip(self.layer.placements[self.selected]))
-        for button in (self.reverse_button, self.rotate_button, self.duplicate_button, self.remove_button):
-            button.setEnabled(bool(self.selection) if button is self.remove_button else len(self.selection) == 1)
+        for button in (self.reverse_button, self.rotate_button, self.duplicate_button, self.remove_button, self.block_button):
+            button.setEnabled(bool(self.selection))
         self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}  ·  Выбрано: {len(self.selection)}")
         if self.selection:
             x, y, right, top = self.selection_bounds()
@@ -358,11 +378,68 @@ class ManualLayerDialog(QDialog):
         self.pending = ManualPlacement(0, 0, rotated)
         self.status.setText("Щёлкните в точке нижнего левого угла габаритов новой пачки.")
 
+    def select_all(self):
+        self.selection = set(range(len(self.layer.placements)))
+        self.redraw()
+
+    def repeat_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Повторить блок")
+        layout = QFormLayout(dialog)
+        x, y, right, top = self.selection_bounds()
+        nx, ny = QSpinBox(), QSpinBox()
+        for field in (nx, ny):
+            field.setRange(1, 10000)
+        nx.setValue(2)
+        dx, dy = QDoubleSpinBox(), QDoubleSpinBox()
+        for field, value in ((dx, right-x), (dy, top-y)):
+            field.setDecimals(4)
+            field.setRange(-1e7, 1e7)
+            field.setValue(value)
+            field.setSuffix(" мм")
+        layout.addRow(QLabel("Количество включает исходный блок."))
+        for name, field in (("Столбцы", nx), ("Ряды", ny), ("Шаг X", dx), ("Шаг Y", dy)):
+            layout.addRow(name, field)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Повторить")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        layout.addRow(buttons)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        if dialog.exec():
+            if nx.value() * ny.value() * len(self.selection) > 10000:
+                self.status.setText("Слишком много пачек для одной операции. Уменьшите число повторов.")
+                return
+            self.copy_block([(i*dx.value(), j*dy.value()) for j in range(ny.value())
+                             for i in range(nx.value()) if i or j])
+
+    def copy_block(self, offsets):
+        if not offsets:
+            return
+        self.remember()
+        self.pending = None
+        pieces = self.layer.placements
+        start = len(pieces)
+        originals = [pieces[i] for i in sorted(self.selection)]
+        pieces.extend(replace(p, x_mm=p.x_mm+dx, y_mm=p.y_mm+dy)
+                      for dx, dy in offsets for p in originals)
+        self.selection = set(range(start, len(pieces)))
+        self.refresh_after_edit("Блок скопирован.")
+
     def duplicate(self):
+        if len(self.selection) > 1:
+            self.pending = tuple(sorted(self.selection))
+            self.status.setText("Укажите нижний левый угол копии блока.")
+            return
         self.pending = self.layer.placements[self.selected]
         self.status.setText("Укажите положение копии.")
 
     def place(self, x, y, modifiers=Qt.KeyboardModifier.NoModifier):
+        if isinstance(self.pending, tuple):
+            self.selection = set(self.pending)
+            left, bottom, _, _ = self.selection_bounds()
+            self.copy_block([(x-left, y-bottom)])
+            return
         placement = self.snap(replace(self.pending, x_mm=x, y_mm=y), modifiers=modifiers)
         self.pending = None
         self.apply_placement(placement, None)
@@ -466,13 +543,18 @@ class ManualLayerDialog(QDialog):
 
     def rotate(self, direction=1):
         self.pending = None
-        current = self.layer.placements[self.selected]
-        x0, y0, x1, y1 = self.layer.profile(current).bounds
-        shift = ((x1 - x0) - (y1 - y0)) / 2
-        turns = (current.rotated + 2 * current.half_turned + direction) % 4
-        turned = replace(current, x_mm=current.x_mm + shift, y_mm=current.y_mm - shift,
-                         rotated=bool(turns % 2), half_turned=turns >= 2)
-        self.apply_placement(turned, self.selected)
+        self.remember()
+        left, bottom, right, top = self.selection_bounds()
+        cx, cy = (left+right)/2, (bottom+top)/2
+        for i in self.selection:
+            current = self.layer.placements[i]
+            x0, y0, x1, y1 = self.snap_bounds[i]
+            x = cx - direction*((y0+y1)/2-cy) - (y1-y0)/2
+            y = cy + direction*((x0+x1)/2-cx) - (x1-x0)/2
+            turns = (current.rotated + 2 * current.half_turned + direction) % 4
+            self.layer.placements[i] = replace(current, x_mm=x, y_mm=y,
+                                                rotated=bool(turns % 2), half_turned=turns >= 2)
+        self.refresh_after_edit("Выделение повёрнуто.")
 
     def flip(self):
         self.pending = None

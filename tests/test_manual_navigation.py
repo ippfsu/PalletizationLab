@@ -129,3 +129,34 @@ def test_shift_toggle_ctrl_arrows_and_exact_group_coordinates():
                      view.mapFromScene(QPointF(55, -55)))
     assert dialog.selection == {0}
     dialog.close()
+
+
+def test_frame_group_turn_copy_and_repeat():
+    app = QApplication.instance() or QApplication([])
+    initial = [ManualPlacement(x, 20) for x in (10, 30, 75)]
+    model = layer(box(0, 0, 10, 10), initial)
+    dialog = ManualLayerDialog(model)
+    dialog.show()
+    app.processEvents()
+    view = dialog.view
+    canvas = view.viewport()
+    start = view.mapFromScene(QPointF(5, -35))
+    end = view.mapFromScene(QPointF(45, -15))
+    QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(canvas, end)
+    QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+    assert dialog.selection == {0, 1}
+    dialog.rotate()
+    assert model.placements[:2] == [ManualPlacement(20, 10, True), ManualPlacement(20, 30, True)]
+    dialog.rotate(-1)
+    assert model.placements == initial
+    dialog.duplicate()
+    dialog.place(50, 50)
+    assert model.placements[3:] == [ManualPlacement(50, 50), ManualPlacement(70, 50)]
+    dialog.copy_block([(0, 10), (0, 20)])
+    assert len(model.placements) == 9
+    dialog.undo_button.click()
+    assert len(model.placements) == 5
+    QTest.keyClick(view, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert len(dialog.selection) == 5
+    dialog.close()

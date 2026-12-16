@@ -131,6 +131,8 @@ class MixedDialog(ManualLayerDialog):
         self.status.setText("Щёлкните в точке нижнего левого угла габаритов новой пачки.")
 
     def duplicate(self):
+        if len(self.selection) > 1:
+            return super().duplicate()
         piece = self.layer.placements[self.selected]
         self.types.setCurrentIndex(piece.item)
         self.pending = piece
