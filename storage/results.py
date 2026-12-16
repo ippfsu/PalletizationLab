@@ -41,6 +41,10 @@ def single_key(project):
     results = project.results
     if project.manual_active:
         layout = [asdict(piece) for piece in project.manual_layer]
+        # Preserve checksums of manual projects written before four-way rotation.
+        for piece in layout:
+            if not piece["half_turned"] and not piece["flipped"]:
+                del piece["half_turned"], piece["flipped"]
     else:
         layout = [results.get(k) for k in ("rectangular_variants", "selected_pallet_variant", "pallet_variant_mode")]
     return digest(inputs(project), project.manual_active, layout)

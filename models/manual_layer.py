@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from math import floor, isfinite
 
 from shapely import affinity, union_all
+from geometry.orientation import orient
 from geometry.manual_validation import Body, validate
 from shapely.geometry import box
 
 
 @dataclass(frozen=True)
-class ManualPlacement:
+class PlanPosition:
     x_mm: float
     y_mm: float
     rotated: bool = False
@@ -19,6 +20,17 @@ class ManualPlacement:
             isinstance(value, (int, float)) and isfinite(value) for value in (self.x_mm, self.y_mm)
         ):
             raise ValueError("Некорректные координаты или поворот пачки.")
+
+
+@dataclass(frozen=True)
+class ManualPlacement(PlanPosition):
+    half_turned: bool = False
+    flipped: bool = False
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not isinstance(self.half_turned, bool) or not isinstance(self.flipped, bool):
+            raise ValueError("Некорректная ориентация пачки.")
 
 
 class ManualLayer:
@@ -32,17 +44,21 @@ class ManualLayer:
         self.fitting_layers = floor((pallet.max_total_height_mm - self.base_height_mm + 1e-9)
                                     / self.bundle_height_mm) if self.bundle_height_mm > 0 else 0
         self.geometry = geometry
+        self.bundle = bundle
+        self.shapes = {}
         self.placements = list(placements)
         self.pallet = box(0, 0, pallet.length_mm, pallet.width_mm)
         limit = pallet.max_overhang_mm
         self.envelope = box(-limit, -limit, pallet.length_mm + limit, pallet.width_mm + limit)
 
     def profile(self, placement):
-        shape = self.geometry
-        if placement.rotated:
-            shape = affinity.rotate(shape, 90, origin=(0, 0))
-        min_x, min_y, _, _ = shape.bounds
-        return affinity.translate(shape, placement.x_mm - min_x, placement.y_mm - min_y)
+        key = 90 * placement.rotated + 180 * placement.half_turned, placement.flipped
+        if key not in self.shapes:
+            self.shapes[key] = orient(self.geometry, *key)
+        return affinity.translate(self.shapes[key], placement.x_mm, placement.y_mm)
+
+    def can_flip(self, piece):
+        return self.bundle.mirror_enabled
 
     def validate(self):
         z = self.base_height_mm

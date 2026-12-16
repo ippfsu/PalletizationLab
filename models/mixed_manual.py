@@ -7,12 +7,12 @@ from geometry.manual_validation import Body, validate
 
 from geometry.orientation import orient
 from geometry.dxf_importer import import_dxf
-from models.manual_layer import ManualPlacement
+from models.manual_layer import PlanPosition
 from optimization.mixed import Placement
 
 
 @dataclass(frozen=True)
-class Piece(ManualPlacement):
+class Piece(PlanPosition):
     item: int = 0
     half_turned: bool = False
     flipped: bool = False
@@ -71,6 +71,10 @@ class MixedLayer:
             angle = 90 * piece.rotated + 180 * piece.half_turned
             self.shapes[key] = orient(shape, angle, piece.flipped)
         return affinity.translate(self.shapes[key], piece.x_mm, piece.y_mm)
+
+    def can_flip(self, piece):
+        bundle = self.project.order[piece.item].bundle
+        return bundle.mode != "rectangular" and bundle.mirror_enabled
 
     def context(self):
         for z, group in self.groups.items():

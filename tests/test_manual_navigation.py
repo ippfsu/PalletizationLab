@@ -43,3 +43,59 @@ def test_zoom_anchor_pan_reset_and_drag_preview():
     QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=start)
     assert dialog.items_by_index[0].pos().isNull()
     dialog.close()
+
+
+def test_rotate_flip_duplicate_and_undo():
+    app = QApplication.instance() or QApplication([])
+    model = layer(box(0, 0, 20, 10).difference(box(10, 5, 25, 12)), [ManualPlacement(10, 10)])
+    dialog = ManualLayerDialog(model)
+    dialog.show()
+    app.processEvents()
+    dialog.selected = 0
+    dialog.redraw()
+    profiles = []
+    for _ in range(4):
+        profiles.append(model.profile(model.placements[0]).wkt)
+        QTest.keyClick(dialog.view, Qt.Key.Key_R)
+    assert len(set(profiles)) == 4
+    assert model.placements == [ManualPlacement(10, 10)]
+    QTest.keyClick(dialog.view, Qt.Key.Key_R, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClick(dialog.view, Qt.Key.Key_F)
+    assert model.placements[0] == ManualPlacement(15, 5, True, True, True)
+    dialog.duplicate()
+    assert dialog.pending == model.placements[0]
+    QTest.keyClick(dialog.view, Qt.Key.Key_Escape)
+    assert dialog.isVisible() and dialog.pending is None
+    QTest.keyClick(dialog.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert not model.placements[0].flipped
+    QTest.keyClick(dialog.view, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert model.placements[0].flipped
+    dialog.undo_button.click()
+    dialog.rotate()
+    assert not dialog.redo_button.isEnabled()
+    model.bundle.mirror_enabled = False
+    dialog.redraw()
+    assert not dialog.flip_button.isEnabled()
+    dialog.close()
+
+
+def test_history_returns_to_modified_level():
+    from gui.mixed_manual import MixedDialog
+    from models.mixed_manual import Piece
+    from models.project import Project
+    from tests.test_mixed import item
+    app = QApplication.instance() or QApplication([])
+    dialog = MixedDialog(Project(order=[item(100, 100, 100, 2)]), [])
+    dialog.apply_placement(Piece(0, 0), None)
+    dialog.level.setCurrentIndex(1)
+    dialog.apply_placement(Piece(0, 0), None)
+    z = dialog.layer.z
+    dialog.level.setCurrentIndex(0)
+    dialog.undo_button.click()
+    assert dialog.layer.z == z and not dialog.layer.placements
+    dialog.undo_button.click()
+    assert not dialog.layer.positions()
+    dialog.redo_button.click()
+    dialog.redo_button.click()
+    assert len(dialog.layer.positions()) == 2 and dialog.layer.z == z
+    dialog.close()

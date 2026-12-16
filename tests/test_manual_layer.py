@@ -63,3 +63,17 @@ def test_manual_scheme_round_trip_with_legacy_defaults(tmp_path):
     restored, _ = load_project(save_project(project, tmp_path))
     assert restored.manual_layer == project.manual_layer
     assert restored.manual_active is True
+
+
+def test_legacy_manual_checksum_and_new_orientations():
+    from storage.results import digest, inputs, validate_single
+    old = dict(x_mm=10, y_mm=25, rotated=True)
+    project = Project.from_dict(dict(manual_active=True, manual_layer=[old]))
+    project.results["single_v1"] = digest(inputs(project), True, [old])
+    validate_single(project)
+    assert project.manual_active
+    project.manual_layer = [ManualPlacement(10, 25, True, True, True)]
+    restored = Project.from_dict(project.to_dict())
+    assert restored.manual_layer == project.manual_layer
+    validate_single(restored)
+    assert not restored.manual_active

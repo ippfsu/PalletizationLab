@@ -1,5 +1,6 @@
 """Top-down editing of one DXF layer."""
 
+from collections import deque
 from dataclasses import replace
 
 from PySide6.QtCore import QRectF, Qt
@@ -122,18 +123,33 @@ class ManualLayerDialog(QDialog):
         self.resize(820, 650)
         self.layer = layer
         self.invalid = set()
+        self.undo_stack = deque(maxlen=100)
+        self.redo_stack = deque(maxlen=100)
         self.selected = None
         self.pending = None
         layout = QVBoxLayout(self)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         add_button = QPushButton("Добавить")
-        self.rotate_button = QPushButton("Повернуть 90°")
+        self.undo_button = QPushButton("↶")
+        self.undo_button.setToolTip("Отменить действие (Ctrl+Z)")
+        self.redo_button = QPushButton("↷")
+        self.redo_button.setToolTip("Повторить действие (Ctrl+Y)")
+        self.flip_button = QPushButton("Перевернуть")
+        self.flip_button.setToolTip("Перевернуть пачку вокруг её локальной оси X (F)")
+        self.rotate_button = QPushButton("↺ 90°")
+        self.reverse_button = QPushButton("↻ 90°")
+        self.rotate_button.setToolTip("Повернуть против часовой стрелки (R)")
+        self.reverse_button.setToolTip("Повернуть по часовой стрелке (Shift+R)")
         self.duplicate_button = QPushButton("Дублировать")
         self.remove_button = QPushButton("Удалить")
         for button, action in (
+            (self.undo_button, lambda: self.history(self.undo_stack, self.redo_stack)),
+            (self.redo_button, lambda: self.history(self.redo_stack, self.undo_stack)),
             (add_button, lambda: self.start_placement(False)),
-            (self.rotate_button, self.rotate),
+            (self.rotate_button, lambda: self.rotate()),
+            (self.reverse_button, lambda: self.rotate(-1)),
+            (self.flip_button, self.flip),
             (self.duplicate_button, self.duplicate),
             (self.remove_button, self.remove),
         ):
@@ -147,6 +163,14 @@ class ManualLayerDialog(QDialog):
         fit.clicked.connect(self.view.fit_content)
         buttons.addWidget(fit)
         QShortcut(Qt.Key.Key_Home, self, activated=self.view.fit_content)
+        for keys, button in (
+            (("R", "К"), self.rotate_button), (("Shift+R", "Shift+К"), self.reverse_button),
+            (("F", "А"), self.flip_button), (("Delete",), self.remove_button),
+            (("Ctrl+D", "Ctrl+В"), self.duplicate_button),
+            (("Ctrl+Z", "Ctrl+Я"), self.undo_button), (("Ctrl+Y", "Ctrl+Н"), self.redo_button),
+        ):
+            for key in keys:
+                QShortcut(key, self, activated=button.click)
         layout.addWidget(self.view)
         self.info = QLabel()
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
@@ -191,7 +215,11 @@ class ManualLayerDialog(QDialog):
             item.setZValue(2 if selected else 1)
         self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
         self.snap_bounds.extend(self.context_bounds())
-        for button in (self.rotate_button, self.duplicate_button, self.remove_button):
+        self.undo_button.setEnabled(bool(self.undo_stack))
+        self.redo_button.setEnabled(bool(self.redo_stack))
+        self.flip_button.setEnabled(self.selected is not None and
+                                    self.layer.can_flip(self.layer.placements[self.selected]))
+        for button in (self.reverse_button, self.rotate_button, self.duplicate_button, self.remove_button):
             button.setEnabled(self.selected is not None)
         self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}")
 
@@ -206,7 +234,8 @@ class ManualLayerDialog(QDialog):
         self.status.setText("Щёлкните в точке нижнего левого угла габаритов новой пачки.")
 
     def duplicate(self):
-        self.start_placement(self.layer.placements[self.selected].rotated)
+        self.pending = self.layer.placements[self.selected]
+        self.status.setText("Укажите положение копии.")
 
     def place(self, x, y):
         placement = self.snap(replace(self.pending, x_mm=x, y_mm=y))
@@ -252,24 +281,59 @@ class ManualLayerDialog(QDialog):
             return
         self.apply_placement(self.moved_placement(delta), self.selected)
 
-    def rotate(self):
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and (self.pending or self.view.drag_origin is not None):
+            self.pending = self.view.drag_origin = None
+            self.refresh_after_edit("Операция отменена.")
+            return
+        super().keyPressEvent(event)
+
+    def snapshot(self):
+        return getattr(self.layer, "z", None), tuple(self.layer.placements), self.selected
+
+    def remember(self):
+        self.undo_stack.append(self.snapshot())
+        self.redo_stack.clear()
+        self.view.drag_origin = None
+
+    def history(self, source, target):
+        if not source:
+            return
+        self.pending = self.view.drag_origin = None
+        level, placements, selected = source.pop()
+        if level is not None and level != self.layer.z:
+            self.layer.z = level
+            self.selected = None
+        target.append(self.snapshot())
+        self.layer.placements[:] = placements
+        self.selected = selected
+        self.refresh_after_edit("Действие отменено." if source is self.undo_stack else "Действие повторено.")
+
+    def rotate(self, direction=1):
         self.pending = None
         current = self.layer.placements[self.selected]
         x0, y0, x1, y1 = self.layer.profile(current).bounds
         shift = ((x1 - x0) - (y1 - y0)) / 2
+        turns = (current.rotated + 2 * current.half_turned + direction) % 4
         turned = replace(current, x_mm=current.x_mm + shift, y_mm=current.y_mm - shift,
-                         rotated=not current.rotated)
-        if current.rotated and hasattr(current, "half_turned"):
-            turned = replace(turned, half_turned=not current.half_turned)
+                         rotated=bool(turns % 2), half_turned=turns >= 2)
         self.apply_placement(turned, self.selected)
 
+    def flip(self):
+        self.pending = None
+        current = self.layer.placements[self.selected]
+        if self.layer.can_flip(current):
+            self.apply_placement(replace(current, flipped=not current.flipped), self.selected)
+
     def remove(self):
+        self.remember()
         self.pending = None
         self.layer.placements.pop(self.selected)
         self.selected = None
         self.refresh_after_edit("Пачка удалена.")
 
     def apply_placement(self, placement, index):
+        self.remember()
         if index is None:
             self.selected = len(self.layer.placements)
             self.layer.placements.append(placement)
