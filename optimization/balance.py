@@ -19,7 +19,8 @@ class Balance:
             if pos.rotated:
                 a, c = c, a
             if b.mode == "rectangular":
-                data = (a, c), a*c, a/2, c/2
+                shape = key if self.project.optimization.layer_mode == "vertical" else (a, c)
+                data = shape, a*c, a/2, c/2
             else:
                 from geometry.dxf_importer import import_dxf
                 from geometry.orientation import orient
@@ -80,6 +81,36 @@ class Balance:
     def _height(self, stack):
         return fsum(self.profile(pos)[-1] for pos in stack)
 
+    def _split_pair(self, high, low):
+        """Try repartitioning two small stacks when no single exchange helps."""
+        items = high + low
+        if len(items) > 14:
+            return False
+        heights = [self.profile(p)[-1] for p in items]
+        if len(set(heights)) == 1:
+            return False
+        total = fsum(heights)
+        best = abs(self._height(high)-self._height(low))
+        take = None
+        # The complementary partition has the same gap. Fix the last item.
+        sums = [0.]
+        for i, height in enumerate(heights[:-1]):
+            self.control.checkpoint()
+            start = len(sums)
+            for k in range(start):
+                value = sums[k]+height
+                sums.append(value)
+                gap = abs(total-2*value)
+                if gap < best-1e-7:
+                    best, take = gap, start+k
+            if best < 1e-7:
+                break
+        if take is None:
+            return False
+        high[:] = [p for i, p in enumerate(items) if take & (1 << i)]
+        low[:] = [p for i, p in enumerate(items) if not take & (1 << i)]
+        return True
+
     def _level(self, stacks):
         # Exchange bundles only where both columns retain their full footprints.
         heights = list(map(self._height, stacks))
@@ -100,7 +131,11 @@ class Balance:
             options = [(abs(gap-2*(a-b)), a, b) for a in donors for b in receivers
                        if 1e-7 < a-b < gap-1e-7]
             if not options:
-                break
+                if not self._split_pair(high, low):
+                    break
+                heights[hi], heights[lo] = self._height(high), self._height(low)
+                changed = True
+                continue
             _, a, b = min(options)
             i, j = donors[a], receivers[b]
             if j is None:
@@ -182,3 +217,51 @@ class Balance:
                 result.append(replace(pos, x=x+dx, y=y+dy, z=z))
                 z += self.profile(pos)[-1]
         return sorted(result, key=lambda pos: pos.z)
+
+    def spread_vertical(self, pallet):
+        """Repack the same pallet inventory at lower height limits, using deck space."""
+        from collections import Counter
+        from optimization.mixed import _pack_group
+
+        deck = self.project.pallet
+        if min(deck.length_mm, deck.width_mm) <= 0:
+            return pallet
+        counts = Counter(p.item for p in pallet)
+        ids = sorted(counts)
+        rows = [replace(self.project.order[i], quantity=counts[i], kit=0, per_kit=0,
+                        box_quantity=0) for i in ids]
+        # All quantities are fixed on this pallet. Repacking the whole inventory
+        # preserves kit ratios. Never introduce extra overhang or a second pallet.
+        heights = [row.bundle.bundle_height_mm for row in rows]
+        peak = max(p.z-deck.base_height_mm+self.profile(p)[-1] for p in pallet)
+        lower = max(max(heights), sum(self.profile(p)[1]*self.profile(p)[-1] for p in pallet)
+                    / (deck.length_mm*deck.width_mm))
+        if lower >= peak-1e-7:
+            return pallet
+        best = pallet
+        offset = self.metrics(pallet)[0]
+        upper = peak
+        for step in range(8):
+            self.control.checkpoint()
+            target = lower if step == 0 else (lower+upper)/2
+            # A strict column always ends at an integer multiple of its own height.
+            limit = max(int((target+1e-8)/h)*h for h in heights)
+            if step and upper-lower < 1e-6:
+                break
+            if step and limit <= lower+1e-8:
+                break
+            trial = replace(self.project, order=rows, auto_quantity=False,
+                            pallet=replace(deck, max_overhang_mm=0,
+                                           max_total_height_mm=round(deck.base_height_mm+limit, 9)))
+            loads, left = _pack_group(trial, control=self.control, template=())
+            if len(loads) != 1 or any(left):
+                lower = target
+                continue
+            candidate = self.improve([replace(p, item=ids[p.item]) for p in loads[0]])
+            actual = max(p.z-deck.base_height_mm+self.profile(p)[-1] for p in candidate)
+            if actual < peak-1e-7 and self.metrics(candidate)[0] <= offset+1e-7:
+                best, peak = candidate, actual
+            upper = actual
+            if not step:
+                break
+        return best

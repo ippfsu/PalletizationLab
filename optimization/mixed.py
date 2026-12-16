@@ -117,6 +117,8 @@ def pack(project, *, control, template=()):
             try:
                 for n, pallet in enumerate(result):
                     improved = balance.improve(pallet)
+                    if vertical:
+                        improved = balance.spread_vertical(improved)
                     if not vertical or valid_columns(subset, improved):
                         result[n] = improved
                 opt = subset.optimization

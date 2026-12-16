@@ -56,3 +56,45 @@ def test_incomplete_upper_layer_moves_closer_to_centre():
     pallets, _ = pack(project, control=control)
     assert Balance(project, control).metrics(pallets[0])[0] < 30
     assert MaterialSupport(project, control).minimum(pallets[0])[0] == pytest.approx(1)
+
+
+def test_multi_bundle_exchange_when_single_transfer_cannot_help():
+    project = Project(pallet=PalletSettings(200, 100, 0, 900),
+                      order=[item(100, 100, h, n) for h, n in [(200, 4), (500, 1), (300, 1)]])
+    pallet = [Placement(i, x, 0, z, False) for x, last in [(0, 1), (100, 2)]
+              for i, z in [(0, 0), (0, 200), (last, 400)]]
+    control = SearchControl()
+    balance = Balance(project, control)
+    assert balance.metrics(pallet)[1] == 200
+    improved = balance.improve(pallet)
+    assert Counter(p.item for p in improved) == Counter(p.item for p in pallet)
+    assert balance.metrics(improved) == pytest.approx((0, 0))
+    assert max(MaterialSupport(project, control).top(p) for p in improved) == 800
+    assert MaterialSupport(project, control).minimum(improved)[0] == pytest.approx(1)
+
+
+def test_vertical_columns_use_empty_deck_and_balance_partial_layer():
+    project = Project(pallet=PalletSettings(400, 100, 144, 1344),
+                      order=[item(100, 100, 100, 10)])
+    project.optimization.layer_mode = "vertical"
+    control = SearchControl()
+    pallets, rest = pack(project, control=control)
+    assert rest == [0] and len(pallets) == 1
+    assert Counter(pos.x for pos in pallets[0]) == {0: 2, 100: 3, 200: 3, 300: 2}
+    assert Balance(project, control).metrics(pallets[0]) == pytest.approx((0, 100))
+    assert MaterialSupport(project, control).minimum(pallets[0])[0] == pytest.approx(1)
+
+
+def test_vertical_balancing_preserves_kit_ids_and_orientations():
+    from optimization.bonding import vertical
+
+    project = Project(pallet=PalletSettings(400, 100, 0, 800),
+                      order=[item(100, 100, 100, 4), item(100, 100, 100, 4)])
+    project.optimization.layer_mode = "vertical"
+    for row in project.order:
+        row.kit = 1
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    assert Counter(p.item for p in pallets[0]) == {0: 4, 1: 4}
+    assert vertical(project, pallets[0])
+    assert max(p.z for p in pallets[0]) == 100

@@ -52,6 +52,12 @@ LOSS_TIP = ("Если включено, программа может выбра
             "В режиме вертикальных стопок опция не применяется.")
 
 
+ALTERNATE_TIP = ("В автоматическом режиме разрешает чередование слоёв для перевязки. "
+                 "Если выключено, для одного изделия повторяется исходный слой. "
+                 "В сборном грузе отключается дополнительный поворот уровней, "
+                 "но разные позиции могут стоять друг над другом.")
+
+
 def layer_modes():
     combo = NoWheelComboBox()
     modes = [
@@ -151,6 +157,7 @@ class PalletWorkspace(QWidget):
         opt_box = QGroupBox("Настройки оптимизации")
         opt_form = QFormLayout(opt_box)
         self.alternate = QCheckBox("Чередовать слои")
+        self.alternate.setToolTip(ALTERNATE_TIP)
         self.alternate.setChecked(True)
         self.support = NoWheelDoubleSpinBox()
         self.support.setRange(0, 100)
@@ -260,6 +267,7 @@ class PalletWorkspace(QWidget):
         self.support.setToolTip("Опора между слоями в обоих направлениях. Минимум 50 %."
                                 if stack else "")
         mode = self.layer_mode.currentData()
+        self.alternate.setVisible(mode == "auto")
         self.alternate.setEnabled(not polygonal and mode == "auto")
         self.allow_loss.setEnabled(mode == "bond" or (mode == "auto" and self.alternate.isChecked()))
         self.support.setEnabled(not polygonal)

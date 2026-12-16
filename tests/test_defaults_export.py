@@ -425,6 +425,8 @@ def test_layer_controls_tooltips_defaults_and_project(app):
         tips = [combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(3)]
         assert all(tips) and len(set(tips)) == 3 and combo.toolTip() == tips[1]
     assert single.allow_loss.isChecked() and mixed.allow_loss.isChecked()
+    assert dialog.fields["optimization.alternate_layers"].isHidden()
+    assert single.alternate.isHidden() and mixed.alternate.isHidden()
     mixed.layer_mode.setCurrentIndex(2)
     assert single.layer_mode.currentData() == "vertical"
     assert not single.alternate.isEnabled() and not mixed.allow_loss.isEnabled()
@@ -432,6 +434,9 @@ def test_layer_controls_tooltips_defaults_and_project(app):
     single.layer_mode.setCurrentIndex(0)
     mixed.allow_loss.setChecked(False)
     assert mixed.layer_mode.currentData() == "auto" and not single.allow_loss.isChecked()
+    assert not single.alternate.isHidden() and not mixed.alternate.isHidden()
+    mixed.alternate.setChecked(False)
+    assert not single.alternate.isChecked() and not mixed.allow_loss.isEnabled()
     saved = Project.from_dict(window._collect_from_widgets().to_dict())
     assert saved.optimization.layer_mode == "auto" and not saved.optimization.allow_capacity_loss
     window.close()

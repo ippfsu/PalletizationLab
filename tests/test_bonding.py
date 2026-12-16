@@ -105,3 +105,14 @@ def test_order_not_dropped_when_smaller_footprint_fails():
     p.optimization.allow_capacity_loss = True
     pallets, rest = pack(p, control=SearchControl())
     assert rest == [0, 0] and sum(map(len, pallets)) == 19
+
+
+def test_disabling_alternation_still_allows_different_products_above_each_other():
+    p = Project(pallet=PalletSettings(200, 100, 10, 310),
+                order=[item(100, 100, 200, 1), item(100, 100, 100, 4)])
+    p.optimization.alternate_layers = False
+    pallets, rest = pack(p, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1 and not vertical(p, pallets[0])
+    p.optimization.layer_mode = "vertical"
+    pallets, rest = pack(p, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 2 and all(vertical(p, load) for load in pallets)

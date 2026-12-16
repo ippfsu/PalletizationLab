@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
 from PySide6.QtCore import Qt
 
 from storage.results import inputs, read_mixed
-from gui.workspace import LOSS_TIP, NoWheelComboBox, layer_modes
+from gui.workspace import ALTERNATE_TIP, LOSS_TIP, NoWheelComboBox, layer_modes
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.project import OrderItem
@@ -39,6 +39,10 @@ class MixedPage(QWidget):
         settings.addWidget(QLabel("Способ формирования слоёв"))
         self.layer_mode = layer_modes()
         settings.addWidget(self.layer_mode)
+        self.alternate = QCheckBox("Чередовать слои")
+        self.alternate.setChecked(window.pallet_page.alternate.isChecked())
+        self.alternate.setToolTip(ALTERNATE_TIP)
+        settings.addWidget(self.alternate)
         self.allow_loss = QCheckBox("Допускать снижение вместимости ради перевязки")
         self.allow_loss.setToolTip(LOSS_TIP)
         settings.addWidget(self.allow_loss)
@@ -46,10 +50,13 @@ class MixedPage(QWidget):
         page = window.pallet_page
         self.layer_mode.currentIndexChanged.connect(page.layer_mode.setCurrentIndex)
         page.layer_mode.currentIndexChanged.connect(self.layer_mode.setCurrentIndex)
+        self.alternate.toggled.connect(page.alternate.setChecked)
+        page.alternate.toggled.connect(self.alternate.setChecked)
         self.allow_loss.toggled.connect(page.allow_loss.setChecked)
         page.allow_loss.toggled.connect(self.allow_loss.setChecked)
 
         def sync_mode():
+            self.alternate.setVisible(page.layer_mode.currentData() == "auto")
             self.allow_loss.setEnabled(page.allow_loss.isEnabled())
 
         page.layer_mode.currentIndexChanged.connect(sync_mode)
