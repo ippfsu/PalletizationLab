@@ -107,6 +107,15 @@ def pack(project, *, control, template=()):
                           (len(ids) > 1 and modes != {"rectangular"})):
             from optimization.mixed_contours import compare_contours
             result, rest = compare_contours(subset, result, rest, control)
+        if not layer and not control.stop_reason:
+            from optimization.balance import Balance
+            balance = Balance(subset, control)
+            try:
+                for n, pallet in enumerate(result):
+                    result[n] = balance.improve(pallet)
+            except SearchStopped:
+                if control.cancelled:
+                    raise
         for pallet in result:
             pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
         for i, qty in zip(ids, rest):

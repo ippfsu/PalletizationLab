@@ -326,6 +326,9 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     assert restored.contacts == contacts and restored.template == template
     assert restored.selector.value() == 2 and restored.view.layer_selector.value() == 1
     assert restored.table.item(0, 11).text() == "1287"
+    assert "смещение центра объёма" in restored.info.text()
+    assert "перепад стопок 0.0 мм" in restored.info.text()
+    assert restored.measurements == mixed.measurements
     assert other.pallet_page.order_selector.currentIndex() == 1
     assert other.pallet_page.viewport.full_scene.batches[0].size[-1] == 70
     assert other.tabs.currentIndex() == 2

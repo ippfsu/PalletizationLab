@@ -15,6 +15,7 @@ from gui.workspace import NoWheelComboBox
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.project import OrderItem
+from optimization.balance import Balance
 from optimization.mixed import pack, repeat_layer, repeat_current
 from optimization.truck import mixed_load
 from optimization.mixed_support import MaterialSupport
@@ -250,6 +251,7 @@ class MixedPage(QWidget):
         with QSignalBlocker(self.ranges):
             self.ranges.clear()
         self.ranges.setEnabled(False)
+        self.info.setToolTip("")
         self.info.setText("Для позиций с DXF выберите способ укладки в столбце «Геометрия».")
         for i in range(len(self.rows)):
             for j in (4, 5, 6, 11):
@@ -316,6 +318,8 @@ class MixedPage(QWidget):
             counts = Counter()
             loads = []
             support = MaterialSupport(project, control)
+            balance = Balance(project, control)
+            measurements = []
             contacts = []
             below = []
             groups = requirements(project)
@@ -343,6 +347,7 @@ class MixedPage(QWidget):
                 else:
                     contact = support.minimum(pallet) if check else None
                 contacts.append(contact)
+                measurements.append(balance.metrics(pallet))
                 if contact and contact[0]*100 + 1e-7 < project.optimization.minimum_support_percent:
                     below.append(len(loads))
                 broken.update(incomplete(groups, per_pallet))
@@ -362,7 +367,7 @@ class MixedPage(QWidget):
                         if any(left[i] < n for i, n in group.items()):
                             reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
-            return scene, counts, loads, messages, contacts, below, inputs(project, mixed=True), ranges
+            return scene, counts, loads, messages, contacts, below, inputs(project, mixed=True), ranges, measurements
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -371,7 +376,7 @@ class MixedPage(QWidget):
             self.reset_result()
             self.snapshot = project
             self.pallets = edited if edited is not None else result[0]
-            scene, counts, loads, messages, self.contacts, below, self.input_key, ranges = prepared
+            scene, counts, loads, messages, self.contacts, below, self.input_key, ranges, self.measurements = prepared
             self.template = template
             self.repeat_saved.setVisible(bool(template))
             self.reason = reason = restored["reason"] if restored else reason
@@ -415,6 +420,12 @@ class MixedPage(QWidget):
         contact = self.contacts[number-1]
         if contact:
             text += f" · мин. опора по материалу {contact[0]*100:.2f} % на высоте {contact[1]:g} мм"
+        offset, spread = self.measurements[number-1]
+        text += f" · смещение центра объёма {offset:.1f} мм"
+        if spread is not None:
+            text += f" · перепад стопок {spread:.1f} мм"
+        self.info.setToolTip("Смещение от центра паллеты рассчитано по объёму материала полных пачек. "
+                             "Перепад показан для независимых стопок. Прочность и устойчивость не рассчитаны.")
         self.info.setText(text)
         counts = Counter(pos.item for pos in self.pallets[number-1])
         for i in range(len(self.rows)):
