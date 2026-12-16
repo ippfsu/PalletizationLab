@@ -292,8 +292,8 @@ def _pair_grid(search, first=0, second=1):
     return best
 
 
-def _turn_pair(search, poses, h):
-    # Rotate the entire pair about its cell, preserving physical flips.
+def _turn_block(search, poses, h):
+    # Rotate the entire block about its cell, preserving physical flips.
     turned = []
     for pose in poses:
         b = search.project.order[pose.item].bundle
@@ -304,9 +304,52 @@ def _turn_pair(search, poses, h):
     return turned
 
 
+def _compatible(search, i, j):
+    a, b = search.project.order[i], search.project.order[j]
+    return (search.heights[i] == search.heights[j] and a.kit == b.kit
+            and (not a.kit or ((a.per_kit or 1) == (b.per_kit or 1) and a.quantity == b.quantity)))
+
+
+def _triples(search, ranked, selected):
+    """Fit one more item inside a pair's bounds without entering closed holes."""
+    checked = 0
+    found = set()
+    for _, i, j, grid in ranked:
+        nx, ny, width, height, poses = grid
+        free = width*height - sum(search.poses[k][0].zone.area for k in (i, j))
+        if free <= 1e-8:
+            continue
+        columns = []
+        for pose in poses:
+            origin = replace(pose, x=0, y=0)
+            option = next(col for col in search.poses[pose.item] if col.pose == origin)
+            columns.append(replace(option, zone=affinity.translate(option.zone, pose.x, pose.y)))
+        for k in selected:
+            key = (frozenset((i, j, k)), width, height)
+            if k in (i, j) or key in found or not _compatible(search, i, k):
+                continue
+            if search.poses[k][0].zone.area > free + 1e-8:
+                continue
+            for option in search.poses[k]:
+                search.control.checkpoint()
+                for x, y in _contacts(option.zone, columns, width, height):
+                    if checked >= 1536:
+                        return
+                    checked += 1
+                    search.control.checkpoint()
+                    zone = affinity.translate(option.zone, x, y)
+                    if any(zone.intersection(col.zone).area > 1e-8 for col in columns):
+                        continue
+                    found.add(key)
+                    yield nx, ny, width, height, (*poses, replace(option.pose, x=x, y=y))
+                    break
+                if key in found:
+                    break
+
+
 def _multi_pairs(search):
-    """Try compatible pairs alone and together, keeping the search bounded."""
-    from itertools import combinations
+    """Compare complete orders using compatible pairs and triples."""
+    from itertools import combinations, islice
 
     project = search.project
     rows = project.order
@@ -322,9 +365,7 @@ def _multi_pairs(search):
     selected = sorted(range(len(rows)), key=priorities.__getitem__, reverse=True)[:12]
     options = []
     for i, j in combinations(selected, 2):
-        a, b = rows[i], rows[j]
-        if (search.heights[i] != search.heights[j] or a.kit != b.kit
-                or (a.kit and ((a.per_kit or 1) != (b.per_kit or 1) or a.quantity != b.quantity))):
+        if not _compatible(search, i, j):
             continue
         if priorities[i][0] <= 1e-8 and priorities[j][0] <= 1e-8:
             continue
@@ -340,22 +381,25 @@ def _multi_pairs(search):
         occupied = sum(search.poses[k][0].zone.area for k in (i, j))
         ranked.append((1-occupied/(w*h), i, j, grid))
     ranked.sort()
-    # Try each pairing as a starting point. Prefer additional pairs with little
-    # wasted area, but compare complete orders rather than individual footprints.
+    # Try each block alone and with other disjoint blocks. Check triples first
+    # so a fully packed single pallet can terminate the search early.
+    pairs = [grid for _, _, _, grid in ranked]
+    triples = list(islice(_triples(search, ranked, selected), 12))
     seen = set()
-    for seed in ranked:
-        used = set()
-        chosen = []
-        for _, i, j, grid in [seed, *ranked]:
-            if i not in used and j not in used:
+    blocks = triples + pairs
+    for seed in blocks:
+        used = {pose.item for pose in seed[-1]}
+        chosen = [seed]
+        for grid in blocks:
+            ids = {pose.item for pose in grid[-1]}
+            if used.isdisjoint(ids):
                 chosen.append(grid)
-                used.update((i, j))
+                used.update(ids)
         key = frozenset(tuple(p.item for p in grid[-1]) for grid in chosen)
         if len(chosen) > 1 and key not in seen:
             seen.add(key)
             yield _pack_blocks(search, chosen)
-    for _, _, _, grid in ranked:
-        yield _pack_blocks(search, [grid])
+        yield _pack_blocks(search, [seed])
 
 
 def _pack_blocks(search, grids):
@@ -365,15 +409,16 @@ def _pack_blocks(search, grids):
     remaining = [row.quantity for row in rows]
     blocks, layouts, deck_only = [], [], []
     for _, _, w, h, poses in grids:
-        i, j = (pose.item for pose in poses)
-        count = min(remaining[i], remaining[j])
-        for k in (i, j):
+        ids = [pose.item for pose in poses]
+        i = ids[0]
+        count = min(remaining[k] for k in ids)
+        for k in ids:
             remaining[k] = 0 if project.auto_quantity else remaining[k]-count
-        if any(rows[k].bundle.mode == "polygonal" for k in (i, j)):
+        if any(rows[k].bundle.mode == "polygonal" for k in ids):
             deck_only.append(len(blocks))
         bundle = replace(rows[i].bundle, mode="rectangular", dxf_source=None, box_length_mm=w, box_width_mm=h)
         blocks.append(replace(rows[i], bundle=bundle, quantity=count, box_quantity=0))
-        layouts.append((poses, _turn_pair(search, poses, h)))
+        layouts.append((poses, _turn_block(search, poses, h)))
 
     singles = [i for i, qty in enumerate(remaining) if qty]
     blocks.extend(replace(rows[i], quantity=remaining[i]) for i in singles)
@@ -409,7 +454,7 @@ def _edge_slots(search, grid):
     if max(right, top) < 1e-8:
         return
 
-    turned = _turn_pair(search, poses, h)
+    turned = _turn_block(search, poses, h)
     patterns = [(h, w, turned)]
     if not search.project.order[0].kit:
         for options in search.poses:

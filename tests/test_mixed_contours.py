@@ -265,3 +265,40 @@ def test_mixed_pair_keeps_surplus_ids_and_deck_restriction(tmp_path, auto):
     else:
         assert rest == [0, 0, 0]
         assert Counter(pos.item for pallet in pallets for pos in pallet) == {0: 67, 1: 64, 2: 2}
+
+
+def triple_order(tmp_path, count):
+    outer = profile(tmp_path/'outer', [(0, 0), (100, 0), (100, 100), (85, 100),
+                                       (85, 40), (15, 40), (15, 100), (0, 100)], count)
+    left = profile(tmp_path/'left', [(0, 0), (30, 0), (30, 60), (0, 60)], count)
+    right = profile(tmp_path/'right', [(0, 0), (60, 0), (60, 40), (0, 40)], count)
+    return Project(pallet=PalletSettings(1200, 800, 144, 344), order=[outer, left, right])
+
+
+@pytest.mark.parametrize("kit", [False, True])
+def test_three_profiles_fill_one_open_cutout(tmp_path, kit):
+    project = triple_order(tmp_path, 192)
+    if kit:
+        project.order.reverse()
+        for row in project.order:
+            row.kit = 1
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0, 0]
+    assert_full_mixed_deck(project, pallets)
+    for pieces in MixedLayer(project, pallets[0]).groups.values():
+        assert Counter(piece.item for piece in pieces) == {0: 96, 1: 96, 2: 96}
+
+
+def test_triple_keeps_single_layer_member_on_deck(tmp_path):
+    project = triple_order(tmp_path, 97)
+    for row in project.order:
+        row.kit = 1
+    project.order[2].bundle.mode = "polygonal"
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0, 0]
+    assert [len(pallet) for pallet in pallets] == [288, 3]
+    assert all(pos.z == 144 for pallet in pallets for pos in pallet)
+    project.auto_quantity = True
+    pallets, _ = pack(project, control=SearchControl())
+    assert len(pallets) == 1
+    assert Counter(pos.item for pos in pallets[0]) == {0: 96, 1: 96, 2: 96}
