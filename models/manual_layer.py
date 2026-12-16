@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import floor, isfinite
 
 from shapely import affinity, union_all
+from geometry.manual_validation import Body, validate
 from shapely.geometry import box
 
 
@@ -24,6 +25,7 @@ class ManualLayer:
     def __init__(self, geometry, pallet, bundle, placements):
         self.pallet_length_mm = pallet.length_mm
         self.pallet_width_mm = pallet.width_mm
+        self.limit = pallet.max_total_height_mm
         self.base_height_mm = pallet.base_height_mm
         self.bundle_height_mm = bundle.bundle_height_mm
         self.boxes_per_bundle = bundle.boxes_per_bundle
@@ -42,19 +44,14 @@ class ManualLayer:
         min_x, min_y, _, _ = shape.bounds
         return affinity.translate(shape, placement.x_mm - min_x, placement.y_mm - min_y)
 
+    def validate(self):
+        z = self.base_height_mm
+        bodies = [Body((z, i), z + self.bundle_height_mm, self.profile(p))
+                  for i, p in enumerate(self.placements)]
+        return validate(bodies, self.envelope, z, self.limit, 0)
+
     def warnings(self):
-        profiles = [self.profile(p) for p in self.placements]
-        envelope = self.envelope.buffer(1e-8, join_style="mitre")
-        messages = []
-        outside = [str(i + 1) for i, shape in enumerate(profiles) if not envelope.covers(shape)]
-        if outside:
-            messages.append(f"За рабочей областью: пачки {', '.join(outside)}.")
-        if any(shape.intersection(other).area > 1e-8
-               for index, shape in enumerate(profiles) for other in profiles[:index]):
-            messages.append("Контуры пачек пересекаются.")
-        if profiles and self.fitting_layers < 1:
-            messages.append("Один слой превышает предел высоты.")
-        return " ".join(messages)
+        return self.validate().message()
 
     @property
     def layers(self):

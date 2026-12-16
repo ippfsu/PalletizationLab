@@ -1,7 +1,9 @@
 """Editable levels for a single mixed pallet, in pallet coordinates."""
 from dataclasses import dataclass
 
-from shapely import Polygon, STRtree, affinity, box, union_all
+from shapely import affinity, box
+
+from geometry.manual_validation import Body, validate
 
 from geometry.orientation import orient
 from geometry.dxf_importer import import_dxf
@@ -26,7 +28,6 @@ class MixedLayer:
         self.z = p.base_height_mm
         self.groups = {self.z: []}
         self.shapes = {}
-        self.previous_tops = {}
         for pos in positions:
             self.groups.setdefault(pos.z, []).append(Piece(pos.x, pos.y, pos.rotated, pos.item,
                                                           pos.half_turned, pos.flipped))
@@ -78,73 +79,35 @@ class MixedLayer:
                     if self.top(z, piece) >= self.z:
                         yield self.profile(piece)
 
-    def inside_hole(self, repeat):
-        """Check closed holes at overlapping elevations, including across edited levels."""
+    def validate(self, repeat=False, checkpoint=lambda: None):
+        pallet = self.project.pallet
+        base = pallet.base_height_mm
         levels = {self.z: self.placements} if repeat else self.groups
-        pieces = [(z, self.top(z, p), self.profile(p)) for z, group in levels.items() for p in group]
-        holes = [(i, Polygon(ring)) for i, (_, _, shape) in enumerate(pieces)
-                 for ring in shape.interiors]
-        if not holes:
-            return False
-        tree = STRtree([shape for _, _, shape in pieces])
-        for i, hole in holes:
-            z, top, _ = pieces[i]
-            for j in tree.query(hole):
-                other_z, other_top, shape = pieces[j]
-                if i != j and z < other_top and other_z < top and hole.covers(shape):
-                    return True
-        return False
+        bodies = []
+        for z, pieces in levels.items():
+            for i, piece in enumerate(pieces):
+                checkpoint()
+                bundle = self.project.order[piece.item].bundle
+                bottom = base if repeat else z
+                bodies.append(Body((bottom, i), self.top(bottom, piece), self.profile(piece),
+                                   bundle.mode == "dxf_bounds"))
+        report = validate(bodies, self.envelope, base, pallet.max_total_height_mm,
+                        self.project.optimization.minimum_support_percent, checkpoint)
+        if not repeat and self.project.optimization.layer_mode == "vertical":
+            from optimization.bonding import vertical
+            if not vertical(self.project, self.positions()):
+                report.add("Нарушено совмещение вертикальных стопок")
+        return report
+
+    def inside_hole(self, repeat):
+        return self.validate(repeat).hole
 
     def warnings(self):
-        p = self.project.pallet
-        warnings = []
-        shapes = [self.profile(piece) for piece in self.placements]
-        boundary = self.envelope.buffer(1e-8)
-        if any(not boundary.covers(shape) for shape in shapes):
-            warnings.append("Выход за рабочую область")
-        tops = [self.top(self.z, piece) for piece in self.placements]
-        if any(top > p.max_total_height_mm + 1e-8 for top in tops):
-            warnings.append("Превышена высота")
-        # Include the old tops when removing the last support under a level.
-        affected = (set(tops) | self.previous_tops.get(self.z, set())) & self.groups.keys()
-        self.previous_tops[self.z] = affected
-        upper = {z: [] for z in affected if self.groups[z]}
-        if upper:
-            for z, group in self.groups.items():
-                if z >= max(upper):
-                    continue
-                for piece in group:
-                    top = self.top(z, piece)
-                    if top in upper:
-                        upper[top].append(self.profile(piece))
-            for z, surfaces in upper.items():
-                area = union_all(surfaces)
-                if any(self.profile(piece).difference(area).area > 1e-6 for piece in self.groups[z]):
-                    warnings.append(f"Неполная опора на высоте {z:g} мм")
-        supports = []
-        others = []
-        ceiling = max(tops, default=self.z)
-        for z, group in self.groups.items():
-            if z == self.z or z >= ceiling:
-                continue
-            for piece in group:
-                top = self.top(z, piece)
-                if top == self.z:
-                    supports.append(self.profile(piece))
-                elif top > self.z:
-                    others.append((z, self.profile(piece)))
-        if self.z > p.base_height_mm and shapes:
-            support = union_all(supports)
-            if any(shape.difference(support).area > 1e-6 for shape in shapes):
-                warnings.append("Неполная опора")
-        tree = STRtree(shapes + [shape for _, shape in others])
-        for i, shape in enumerate(shapes):
-            for j in tree.query(shape):
-                if j <= i:
-                    continue
-                if j >= len(shapes) and others[j-len(shapes)][0] >= tops[i]:
-                    continue
-                if shape.intersection(tree.geometries[j]).area > 1e-6:
-                    warnings.append("Пересечение пачек")
-                    return " · ".join(warnings)
-        return " · ".join(warnings)
+        return self.validate().message()
+
+
+def excess(project, counts):
+    if project.auto_quantity:
+        return ""
+    return ", ".join(f"№ {i+1} на {counts[i]-row.quantity} пач."
+                     for i, row in enumerate(project.order) if counts[i] > row.quantity)

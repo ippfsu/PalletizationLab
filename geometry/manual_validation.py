@@ -1,0 +1,85 @@
+"""Checks shared by the two manual editors. All dimensions are in mm."""
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from shapely import Polygon, STRtree, union_all
+
+
+def contact_fraction(material, support):
+    return min(1., material.intersection(support).area / material.area)
+
+
+@dataclass
+class Report:
+    errors: dict = field(default_factory=dict)
+    invalid: set = field(default_factory=set)
+    hole: bool = False
+    minimum: tuple | None = None
+
+    def add(self, reason, *keys):
+        self.errors.setdefault(reason, keys)
+        self.invalid.update(keys)
+
+    def message(self):
+        return " · ".join(f"{reason} (Z={keys[0][0]:g} мм, № {keys[0][1]+1})"
+                         if keys else reason for reason, keys in self.errors.items())
+
+
+@dataclass
+class Body:
+    key: tuple  # (base elevation, index on level)
+    top: float
+    material: object
+    bounds_only: bool = False
+
+    def zone(self):
+        if self.bounds_only:
+            return self.material.envelope
+        return Polygon(self.material.exterior) if self.material.interiors else self.material
+
+
+def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
+    report = Report()
+    boundary = envelope.buffer(1e-8, join_style="mitre")
+    surfaces = defaultdict(list)
+    levels = defaultdict(list)
+    zones = [body.zone() for body in bodies]
+    tree = STRtree(zones)
+    for i, body in enumerate(bodies):
+        checkpoint()
+        z, _ = body.key
+        if not boundary.covers(body.material):
+            report.add("За рабочей областью — превышен свес", body.key)
+        if z < base - 1e-8 or body.top > limit + 1e-8 or body.top <= z:
+            report.add("Нарушен предел высоты", body.key)
+        surfaces[round(body.top, 9)].append(body.material)
+        if z > base + 1e-8:
+            levels[round(z, 9)].append(body)
+        for j in tree.query(zones[i]):
+            if j <= i:
+                continue
+            other = bodies[j]
+            if z >= other.top - 1e-8 or other.key[0] >= body.top - 1e-8:
+                continue
+            if zones[i].intersection(zones[j]).area <= 1e-8:
+                continue
+            if body.material.intersection(other.material).area > 1e-8:
+                reason = "Контуры пачек пересекаются"
+            elif any(Polygon(r).covers(b.material) for a, b in ((body, other), (other, body))
+                     for r in a.material.interiors):
+                report.hole = True
+                reason = "Пачка внутри замкнутого отверстия"
+            else:
+                reason = "Пересечение габаритов в режиме DXF по габаритам"
+            report.add(reason, body.key, other.key)
+
+    for z, level in levels.items():
+        support = union_all(surfaces[z])
+        for body in level:
+            checkpoint()
+            percent = 100 * contact_fraction(body.material, support)
+            if report.minimum is None or percent < report.minimum[0]:
+                report.minimum = percent, z
+            if percent + 1e-7 < threshold or percent == 0:
+                report.add("Недостаточная опора", body.key)
+    return report

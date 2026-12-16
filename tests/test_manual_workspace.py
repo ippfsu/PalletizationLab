@@ -90,6 +90,15 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     assert len(layer.placements) == 3
     assert "За рабочей областью" in dialog.status.text()
     assert "пересекаются" in dialog.status.text()
+    assert not dialog.apply_button.isEnabled()
+    dialog.accept()
+    assert not dialog.result()
+    dialog.remove()
+    dialog.selected = 1
+    dialog.remove()
+    for x in (200, 400):
+        dialog.start_placement(False)
+        dialog.place(x, 0)
     assert dialog.apply_button.isEnabled()
 
     def accept_edited_layer(draft, parent):
@@ -320,7 +329,12 @@ def test_mixed_manual_selected_pallet(monkeypatch):
         dialog.rotate()
         dialog.duplicate()
         dialog.place(-150, -150)
-        assert "Выход" in dialog.status.text()
+        assert "свес" in dialog.status.text()
+        assert "Сверх заказа" in dialog.status.text()
+        assert not dialog.apply_button.isEnabled()
+        dialog.remove()
+        dialog.selected = 0
+        dialog.finish_move(QPointF(100, -100))
         assert dialog.apply_button.isEnabled()
         return QDialog.DialogCode.Accepted
 
@@ -328,11 +342,11 @@ def test_mixed_manual_selected_pallet(monkeypatch):
     page.edit()
     wait_for_calculation(window)
     assert page.selector.value() == 2 and page.pallets[0] == first
-    assert len(page.pallets[1]) == 2
-    assert page.table.item(0, 6).text() == "Сверх заказа: 1"
+    assert len(page.pallets[1]) == 1
+    assert page.table.item(0, 6).text() == "0"
     monkeypatch.setattr(MixedDialog, "exec", lambda dialog: QDialog.DialogCode.Rejected)
     page.edit()
-    assert len(page.pallets[1]) == 2 and window.calculation is None
+    assert len(page.pallets[1]) == 1 and window.calculation is None
     window.close()
 
 
@@ -344,6 +358,7 @@ def test_manual_mixed_levels_and_drag():
     app = QApplication.instance() or QApplication([])
     project = Project(order=[item(200, 200, 120, 1), item(100, 100, 50, 2)])
     dialog = MixedDialog(project, [])
+    dialog.repeat.setChecked(False)
     dialog.show()
     app.processEvents()
     dialog.start_placement(False)
@@ -371,6 +386,7 @@ def test_repeated_manual_order_feeds_truck(monkeypatch):
     window = MainWindow()
     page = window.mixed_page
     page.add()
+    window.pallet_page.max_overhang.setValue(150)
     page.table.cellWidget(0, 3).setValue(17)
 
     def edit(dialog):

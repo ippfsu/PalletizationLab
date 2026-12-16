@@ -133,9 +133,10 @@ def test_manual_mixed_dxf_hole_and_height(tmp_path):
     layer.z = 80
     layer.placements.append(Piece(60, 60, item=1))
     assert "Пересечение" not in layer.warnings()
-    assert "высота" in layer.warnings()
+    assert "отверстия" in layer.warnings()
+    assert "высоты" in layer.warnings()
     layer.placements.append(Piece(0, 0, item=1))
-    assert "Пересечение" in layer.warnings()
+    assert "пересекаются" in layer.warnings()
 
 
 def test_lower_edit_warns_about_unsupported_upper_piece():
@@ -147,7 +148,7 @@ def test_lower_edit_warns_about_unsupported_upper_piece():
     layer = MixedLayer(project, pallets[0])
     assert not layer.warnings()
     layer.placements.clear()
-    assert "опора на высоте 100" in layer.warnings()
+    assert "опора (Z=100" in layer.warnings()
     layer.placements.extend([Piece(0, 0), Piece(100, 0)])
     assert not layer.warnings()
 

@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from shapely import affinity, box, union_all
 
+from geometry.manual_validation import contact_fraction
 from models.mixed_manual import MixedLayer, Piece
 
 
@@ -35,7 +36,7 @@ class MaterialSupport:
             support = union_all([self.shape(p) for p in tops[z]])
             for pos in level:
                 shape = self.shape(pos)
-                fraction = min(1., shape.intersection(support).area / shape.area)
+                fraction = contact_fraction(shape, support)
                 if weakest is None or fraction < weakest[0]:
                     weakest = fraction, z
         return weakest

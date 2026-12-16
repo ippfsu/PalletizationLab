@@ -14,6 +14,7 @@ from storage.results import inputs, read_mixed
 from gui.workspace import ALTERNATE_TIP, LOSS_TIP, NoWheelComboBox, layer_modes
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
+from models.mixed_manual import MixedLayer, excess
 from models.project import OrderItem
 from optimization.balance import Balance
 from optimization.mixed import pack, repeat_layer, repeat_current
@@ -307,7 +308,9 @@ class MixedPage(QWidget):
         number = self.selector.value() if self.pallets else 1
         pallets = list(self.pallets) or [[]]
         try:
-            dialog = MixedDialog(project, pallets[number-1], self)
+            reserved = Counter(pos.item for n, pallet in enumerate(pallets, 1)
+                               if n != number for pos in pallet)
+            dialog = MixedDialog(project, pallets[number-1], self, reserved=reserved)
             defaults = self.window.row_defaults
             dialog.repeat.setChecked(defaults["repeat_current"])
             dialog.repeat_order.setChecked(defaults["repeat_current"] and defaults["repeat"])
@@ -344,6 +347,14 @@ class MixedPage(QWidget):
                    restored=None, saved_contacts=None, local_edit=False):
         def prepare(result, *, control):
             pallets = edited if edited is not None else result[0]
+            local = local_edit or edited is not None
+            manual = restored is None and (local or bool(template))
+            if manual:
+                over = excess(project, Counter(p.item for pallet in pallets for p in pallet))
+                if over:
+                    raise ValueError("Сверх заказа: " + over)
+            verified = set()
+            shapes = {}
             counts = Counter()
             loads = []
             support = MaterialSupport(project, control)
@@ -357,6 +368,15 @@ class MixedPage(QWidget):
             previous = None
             for number_in_order, pallet in enumerate(pallets, 1):
                 control.checkpoint()
+                if manual and (not local or number_in_order == number):
+                    signature = tuple(pallet)
+                    if signature not in verified:
+                        layer = MixedLayer(project, pallet)
+                        layer.shapes = shapes
+                        report = layer.validate(checkpoint=control.checkpoint)
+                        if report.errors:
+                            raise ValueError(f"Паллета № {number_in_order}. {report.message()}")
+                        verified.add(signature)
                 loads.append(mixed_load(project, pallet, control=control, prior_counts=counts))
                 per_pallet = Counter(pos.item for pos in pallet)
                 # The last short bundle can share the geometry of a full one.

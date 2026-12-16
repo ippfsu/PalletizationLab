@@ -8,12 +8,13 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel
 
 from gui.manual_layer_dialog import ManualLayerDialog, outline_path
 from models.kits import incomplete, requirements
-from models.mixed_manual import MixedLayer, Piece
+from models.mixed_manual import MixedLayer, Piece, excess
 from visualization.pallet_scene import mixed_color
 
 
 class MixedDialog(ManualLayerDialog):
-    def __init__(self, project, positions, parent=None):
+    def __init__(self, project, positions, parent=None, *, reserved=None):
+        self.reserved = reserved or Counter()
         layer = MixedLayer(project, positions)
         # Resolve files before interactive edits so missing DXFs fail at open.
         for i in range(len(project.order)):
@@ -85,11 +86,25 @@ class MixedDialog(ManualLayerDialog):
         conflict = len({self.layer.project.order[p.item].group for p in pieces}) > 1
         if conflict:
             text += " На паллете разрешена только одна группа."
-        inside = self.layer.inside_hole(self.repeat.isChecked() and bool(self.layer.placements))
-        if inside:
-            text += " Переместите пачку из замкнутого отверстия."
-        self.apply_button.setEnabled(not unbalanced and not conflict and not inside)
+        repeat = self.repeat.isChecked() and bool(self.layer.placements)
+        report = self.layer.validate(repeat)
+        z = self.layer.project.pallet.base_height_mm if repeat else self.layer.z
+        self.invalid = {i for level, i in report.invalid if level == z}
+        if not repeat:
+            counts = self.reserved + Counter(p.item for p in pieces)
+            over = excess(self.layer.project, counts)
+            if over:
+                report.add("Сверх заказа: " + over)
+        if report.minimum:
+            percent, height = report.minimum
+            text += (f" Минимальная опора {percent:.2f}% на высоте {height:g} мм"
+                     f" при требуемых {self.layer.project.optimization.minimum_support_percent:g}%.")
+        self.apply_button.setEnabled(not unbalanced and not conflict and not report.errors)
+        self.apply_button.setText("Пересчитать весь заказ по слою" if repeat and self.repeat_order.isChecked()
+                                  else "Повторить на текущей паллете" if repeat else "Применить к текущей паллете")
         self.repeat_note.setText(text)
+        self.status.setText(report.message() or self.edit_message)
+        self.redraw()
 
     def update_levels(self):
         self.update_note()
@@ -133,7 +148,8 @@ class MixedDialog(ManualLayerDialog):
         color = QColor(mixed_color(placement.item))
         return color.darker(125) if selected else color
 
-    def refresh_after_edit(self, message):
-        super().refresh_after_edit(message)
+    def update_validation(self):
         if hasattr(self, "level"):
             self.update_levels()
+        else:
+            self.redraw()

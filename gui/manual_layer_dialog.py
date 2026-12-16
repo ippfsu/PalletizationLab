@@ -71,6 +71,7 @@ class ManualLayerDialog(QDialog):
         self.setWindowTitle("Ручная укладка DXF — вид сверху")
         self.resize(820, 650)
         self.layer = layer
+        self.invalid = set()
         self.selected = None
         self.pending = None
         layout = QVBoxLayout(self)
@@ -122,6 +123,8 @@ class ManualLayerDialog(QDialog):
             shown = moving if preview else placement
             color = self.fill_color(shown, selected)
             pen = QPen(QColor("#36516d"))
+            if index in self.invalid:
+                pen = QPen(QColor("#bc1929"), 3)
             pen.setCosmetic(True)
             item = scene.addPath(outline_path(self.layer.profile(shown)), pen, QBrush(QColor(color)))
             item.setData(0, index)
@@ -220,5 +223,17 @@ class ManualLayerDialog(QDialog):
         if rect != self.view.sceneRect():
             self.view.setSceneRect(rect)
             self.view.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.edit_message = message
+        self.update_validation()
+
+    def update_validation(self):
+        report = self.layer.validate()
+        self.invalid = {i for _, i in report.invalid}
+        self.apply_button.setEnabled(not report.errors)
+        self.status.setText(report.message() or self.edit_message)
         self.redraw()
-        self.status.setText(self.layer.warnings() or message)
+
+    def accept(self):
+        self.update_validation()
+        if self.apply_button.isEnabled():
+            super().accept()
