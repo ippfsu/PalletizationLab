@@ -6,6 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QBrush, QColor, QPen
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel
 
+from geometry.manual_validation import collision_zone
 from gui.manual_layer_dialog import ManualLayerDialog, outline_path
 from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, Piece, excess
@@ -134,6 +135,21 @@ class MixedDialog(ManualLayerDialog):
         self.types.setCurrentIndex(piece.item)
         self.pending = piece
         self.status.setText("Щёлкните в точке нижнего левого угла копии.")
+
+    def zone(self, piece, shape):
+        bounds = self.layer.project.order[piece.item].bundle.mode == "dxf_bounds"
+        return collision_zone(shape, bounds)
+
+    def obstacles(self, piece, excluded, region=None):
+        result = super().obstacles(piece, excluded, region)
+        if not self.repeat.isChecked():
+            bottom = self.layer.z
+            top = self.layer.top(bottom, piece)
+            for z, group in self.layer.groups.items():
+                if z != bottom and z < top - 1e-8:
+                    result.extend(self.zone(p, self.layer.profile(p)) for p in group
+                                  if self.layer.top(z, p) > bottom + 1e-8)
+        return result
 
     def context_bounds(self):
         return (shape.bounds for shape in self.layer.context())

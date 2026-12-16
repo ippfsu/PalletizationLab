@@ -10,6 +10,10 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout,
 )
 
+from shapely import STRtree, affinity, box, shortest_line
+
+from geometry.manual_contact import first_contact
+from geometry.manual_validation import collision_zone
 from models.manual_layer import ManualPlacement
 
 
@@ -95,7 +99,7 @@ class LayerView(QGraphicsView):
         point = event.position().toPoint()
         location = self.mapToScene(point)
         if self.editor.pending:
-            self.editor.place(location.x(), -location.y())
+            self.editor.place(location.x(), -location.y(), event.modifiers())
             return
         self.setFocus()
         item = self.itemAt(point)
@@ -119,7 +123,7 @@ class LayerView(QGraphicsView):
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - move.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - move.y())
         elif self.drag_origin is not None:
-            self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.drag_origin)
+            self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.drag_origin, event.modifiers())
         else:
             super().mouseMoveEvent(event)
 
@@ -130,7 +134,7 @@ class LayerView(QGraphicsView):
         elif event.button() == Qt.MouseButton.LeftButton and self.drag_origin is not None:
             delta = self.mapToScene(event.position().toPoint()) - self.drag_origin
             self.drag_origin = None
-            self.editor.finish_move(delta)
+            self.editor.finish_move(delta, event.modifiers())
         else:
             super().mouseReleaseEvent(event)
 
@@ -210,6 +214,20 @@ class ManualLayerDialog(QDialog):
         self.move_button.clicked.connect(self.move_to_fields)
         self.relative.setToolTip("Смещение от текущего положения вместо абсолютных координат угла выделения")
         coordinates.addWidget(self.move_button)
+        contact = QHBoxLayout()
+        layout.addLayout(contact)
+        self.snapping = QCheckBox("Привязка")
+        self.snapping.setChecked(True)
+        self.snapping.setToolTip("Удерживайте Alt для свободного перемещения")
+        contact.addWidget(self.snapping)
+        contact.addWidget(QLabel("До касания"))
+        self.contact_buttons = []
+        for arrow, dx, dy in (("←", -1, 0), ("→", 1, 0), ("↑", 0, 1), ("↓", 0, -1)):
+            button = QPushButton(arrow)
+            button.clicked.connect(lambda checked=False, x=dx, y=dy: self.to_contact(x, y))
+            self.contact_buttons.append(button)
+            contact.addWidget(button)
+        contact.addStretch()
         self.info = QLabel()
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
         self.status.setWordWrap(True)
@@ -269,6 +287,7 @@ class ManualLayerDialog(QDialog):
     def redraw(self):
         self.items_by_index = {}
         self.snap_bounds = []
+        self.zones = []
         scene = self.view.scene()
         scene.clear()
         pen = QPen(QColor("#74839a"))
@@ -288,12 +307,16 @@ class ManualLayerDialog(QDialog):
             pen.setCosmetic(True)
             shape = self.layer.profile(placement)
             self.snap_bounds.append(shape.bounds)
+            self.zones.append(self.zone(placement, shape))
             item = scene.addPath(outline_path(shape), pen, QBrush(QColor(color)))
             self.items_by_index[index] = item
             item.setData(0, index)
             item.setZValue(2 if selected else 1)
+        self.spatial_index = STRtree(self.zones)
         self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
         self.snap_bounds.extend(self.context_bounds())
+        for button in self.contact_buttons:
+            button.setEnabled(bool(self.selection))
         self.show_coordinates()
         self.undo_button.setEnabled(bool(self.undo_stack))
         self.redo_button.setEnabled(bool(self.redo_stack))
@@ -305,6 +328,25 @@ class ManualLayerDialog(QDialog):
         if self.selection:
             x, y, right, top = self.selection_bounds()
             self.info.setText(self.info.text() + f"  ·  {right-x:.3f} × {top-y:.3f} мм")
+
+    def zone(self, piece, shape):
+        return collision_zone(shape)
+
+    def obstacles(self, piece, excluded, region=None):
+        indices = range(len(self.zones)) if region is None else self.spatial_index.query(region)
+        return [self.zones[i] for i in indices if i not in excluded]
+
+    def to_contact(self, dx, dy):
+        try:
+            distance = min(first_contact(self.zones[i], self.obstacles(self.layer.placements[i], self.selection),
+                                         self.layer.envelope, dx, dy) for i in self.selection)
+        except ValueError as exc:
+            self.status.setText(str(exc))
+            return
+        if distance > 1e-8:
+            self.translate_selection(dx * distance, dy * distance)
+        else:
+            self.status.setText("Дальнейшее перемещение невозможно.")
 
     def draw_context(self, scene):
         pass
@@ -320,27 +362,29 @@ class ManualLayerDialog(QDialog):
         self.pending = self.layer.placements[self.selected]
         self.status.setText("Укажите положение копии.")
 
-    def place(self, x, y):
-        placement = self.snap(replace(self.pending, x_mm=x, y_mm=y))
+    def place(self, x, y, modifiers=Qt.KeyboardModifier.NoModifier):
+        placement = self.snap(replace(self.pending, x_mm=x, y_mm=y), modifiers=modifiers)
         self.pending = None
         self.apply_placement(placement, None)
 
-    def preview_move(self, delta):
+    def preview_move(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
         current = self.layer.placements[self.selected]
-        moved = self.moved_placement(delta)
+        moved = self.moved_placement(delta, modifiers)
         for i in self.selection:
             self.items_by_index[i].setPos(moved.x_mm-current.x_mm, current.y_mm-moved.y_mm)
 
-    def moved_placement(self, delta):
+    def moved_placement(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
         current = self.layer.placements[self.selected]
         placement = replace(current, x_mm=current.x_mm + delta.x(),
                             y_mm=current.y_mm - delta.y())
-        return self.snap(placement, self.selected)
+        return self.snap(placement, self.selected, modifiers)
 
     def context_bounds(self):
         return ()
 
-    def snap(self, placement, skip=None):
+    def snap(self, placement, skip=None, modifiers=Qt.KeyboardModifier.NoModifier):
+        if not self.snapping.isChecked() or modifiers & Qt.KeyboardModifier.AltModifier:
+            return placement
         x0, y0 = placement.x_mm, placement.y_mm
         left, bottom, right, top = (self.snap_bounds[skip] if skip is not None
                                     else self.layer.profile(placement).bounds)
@@ -357,15 +401,38 @@ class ManualLayerDialog(QDialog):
             candidate = min(guides, key=lambda guide: abs(guide - value))
             return candidate if abs(candidate - value) <= tolerance else value
 
-        return replace(placement, x_mm=nearest(x0, xs), y_mm=nearest(y0, ys))
+        x, y = nearest(x0, xs), nearest(y0, ys)
+        if skip is not None and len(self.selection) > 1:
+            return replace(placement, x_mm=x, y_mm=y)
+        padding = tolerance * 2
+        region = box(x0-padding, y0-padding, x0+width+padding, y0+height+padding)
+        obstacles = self.obstacles(placement, set() if skip is None else self.selection, region)
+        if not obstacles:
+            return replace(placement, x_mm=x, y_mm=y)
+        zone = self.zone(placement, self.layer.profile(placement))
+        close = [o for o in obstacles if zone.distance(o) <= tolerance * 2]
+        if not close:
+            return replace(placement, x_mm=x, y_mm=y)
+        candidates = [(x-x0, y-y0)]
+        for o in close:
+            line = shortest_line(zone, o)
+            if 1e-8 < line.length <= tolerance:
+                (a, b), (c, d) = line.coords
+                candidates.insert(0, (c-a, d-b))
+        for dx, dy in sorted(candidates, key=lambda v: v[0]**2+v[1]**2 if any(v) else float("inf")):
+            moved = affinity.translate(zone, dx, dy)
+            if (self.layer.envelope.covers(moved)
+                    and all(moved.intersection(o).area <= 1e-8 for o in close)):
+                return replace(placement, x_mm=x0+dx, y_mm=y0+dy)
+        return placement
 
 
-    def finish_move(self, delta):
+    def finish_move(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
         if delta.isNull():
             for i in self.selection:
                 self.items_by_index[i].setPos(0, 0)
             return
-        moved = self.moved_placement(delta)
+        moved = self.moved_placement(delta, modifiers)
         current = self.layer.placements[self.selected]
         self.translate_selection(moved.x_mm-current.x_mm, moved.y_mm-current.y_mm)
 

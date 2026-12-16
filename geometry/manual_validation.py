@@ -32,10 +32,11 @@ class Body:
     material: object
     bounds_only: bool = False
 
-    def zone(self):
-        if self.bounds_only:
-            return self.material.envelope
-        return Polygon(self.material.exterior) if self.material.interiors else self.material
+
+def collision_zone(material, bounds_only=False):
+    if bounds_only:
+        return material.envelope
+    return Polygon(material.exterior) if material.interiors else material
 
 
 def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
@@ -43,7 +44,7 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
     boundary = envelope.buffer(1e-8, join_style="mitre")
     surfaces = defaultdict(list)
     levels = defaultdict(list)
-    zones = [body.zone() for body in bodies]
+    zones = [collision_zone(body.material, body.bounds_only) for body in bodies]
     tree = STRtree(zones)
     for i, body in enumerate(bodies):
         checkpoint()
