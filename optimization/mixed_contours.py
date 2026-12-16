@@ -292,6 +292,48 @@ def _pair_grid(search, first=0, second=1):
     return best
 
 
+def _axis_grids(search):
+    """Combine contacts on different edges, including corners with no shared vertex."""
+    from collections import Counter
+    from itertools import product
+
+    def shifts(points, axis, span, size):
+        # Bound the cross product on curved profiles. Straight sides tend to
+        # contribute the same coordinate repeatedly.
+        counts = Counter(pt[axis] for pt in points if -size < pt[axis] < span)
+        return sorted(counts, key=lambda x: (-counts[x], abs(x), x))[:12]
+
+    found = set()
+    for a, b in product(*search.poses):
+        search.control.checkpoint()
+        ax, ay = a.zone.bounds[2:]
+        bx, by = b.zone.bounds[2:]
+        area = a.zone.area + b.zone.area
+        if max(ax, bx) > search.width+1e-8 or max(ay, by) > search.depth+1e-8:
+            continue
+        contacts = [(x-u, y-v) for x, y in _vertices(a.zone) for u, v in _vertices(b.zone)]
+        aligned = set(contacts)
+        candidates = []
+        for x, y in product(shifts(contacts, 0, ax, bx), shifts(contacts, 1, ay, by)):
+            if (x, y) in aligned:
+                continue
+            w = max(ax, x+bx) - min(0, x)
+            h = max(ay, y+by) - min(0, y)
+            nx, ny = floor((search.width+1e-8)/w), floor((search.depth+1e-8)/h)
+            if nx and ny and w*h+1e-8 >= area and (w, h) not in found:
+                candidates.append((-nx*ny, w*h, x, y, nx, ny, w, h))
+        for _, _, x, y, nx, ny, w, h in sorted(candidates)[:8]:
+            search.control.checkpoint()
+            if a.zone.intersection(affinity.translate(b.zone, x, y)).area > 1e-8:
+                continue
+            found.add((w, h))
+            yield nx, ny, w, h, (replace(a.pose, x=max(0, -x), y=max(0, -y)),
+                                 replace(b.pose, x=max(0, x), y=max(0, y)))
+            if len(found) >= 6:
+                return
+            break
+
+
 def _turn_block(search, poses, h):
     # Rotate the entire block about its cell, preserving physical flips.
     turned = []
@@ -513,7 +555,7 @@ def _pair_clearance(search, zone, opposite, limit):
     return high
 
 
-def _opposed_pairs(search):
+def _opposed_pairs(search, repeat=False):
     """Place two copies of a pair in opposite corners, parallel or turned."""
     from functools import lru_cache
     from itertools import product
@@ -531,8 +573,10 @@ def _opposed_pairs(search):
         fits = []
         for turn, w, h in ((False, width, depth), (True, depth, width)):
             if w <= search.width+1e-8 and h <= search.depth+1e-8:
-                fits.append((max(0., w-p.length_mm, h-p.width_mm),
-                             round(w, 3)*round(h, 3), turn))
+                nx = floor((search.width+1e-8)/w) if repeat else 1
+                ny = floor((search.depth+1e-8)/h) if repeat else 1
+                fits.append((-nx*ny, max(0., w-p.length_mm, h-p.width_mm),
+                             round(w, 3)*round(h, 3), turn, nx, ny))
         return min(fits, default=None)
 
     sizes = {id(col): col.zone.bounds[2:] for group in search.poses for col in group}
@@ -544,7 +588,7 @@ def _opposed_pairs(search):
         # A nonnegative clearance can only increase the envelope. Reject
         # impossible or strictly worse blocks before intersecting polygons.
         rank = ranking(width, depth)
-        if rank is None or (best and rank[:2] > best[0][:2]):
+        if rank is None or (best and rank[:3] > best[0][:3]):
             continue
         # Only the profile larger in both dimensions can meet its opposite.
         # Slide the shorter member up by the same amount to keep the two
@@ -561,16 +605,27 @@ def _opposed_pairs(search):
                     other = affinity.translate(zone, bx, by)
                 else:
                     other = affinity.translate(zone, -ax, ay)
-                offsets[key] = _pair_clearance(search, zone, other, abs(ay-by))
+                clearance = _pair_clearance(search, zone, other, abs(ay-by))
+                # Bisection returns the safe end, which can miss an exact
+                # grid fit by microns. Test the actual pitch before accepting it.
+                if clearance:
+                    for side in (search.width, search.depth):
+                        copies = floor(side/(depth+clearance)) + 1
+                        pitch_gap = side/copies-depth
+                        if 0 <= pitch_gap < clearance <= pitch_gap+1e-5:
+                            shifted = affinity.translate(other, yoff=pitch_gap)
+                            if zone.intersection(shifted).area <= 1e-8:
+                                clearance = pitch_gap
+                offsets[key] = clearance
             gap = offsets[key]
             depth += gap
             if gap:
                 rank = ranking(width, depth)
                 if rank is None:
                     continue
-        overhang, area, turn = rank
+        count, overhang, area, turn, nx, ny = rank
         # Preserve the original symmetric layout for unshifted ties.
-        score = (overhang, area, first.pose.flipped + second.pose.flipped,
+        score = (count, overhang, area, first.pose.flipped + second.pose.flipped,
                  opposed if gap else not opposed)
         if best and score >= best[0]:
             continue
@@ -582,9 +637,9 @@ def _opposed_pairs(search):
             bottom = _turn_block(search, bottom, depth)
             top = _turn_block(search, top, depth)
             width, depth = depth, width
-        best = score, (1, 1, width, depth, bottom), ([top[0]], [top[1]])
-    if best:
-        return _repeat_grid(search, best[1], best[2])
+        best = score, (nx, ny, width, depth, bottom), top
+    if best and (not repeat or best[0][0] < -1):
+        return _repeat_grid(search, best[1], ((), ()), partners=best[2])
 
 
 def _footprint_score(search, pallets):
@@ -609,7 +664,7 @@ def _footprint_score(search, pallets):
     return round(largest, 7), round(area, 6)
 
 
-def _paired_layers(search):
+def _can_pair(search):
     project = search.project
     if len(project.order) != 2 or min(search.capacity) < 1:
         return
@@ -622,6 +677,27 @@ def _paired_layers(search):
         if (a.kit != b.kit or max(a.per_kit, b.per_kit) > 1
                 or (not project.auto_quantity and a.quantity != b.quantity)):
             return
+    return True
+
+
+def _extra_pairs(search):
+    if not _can_pair(search):
+        return
+    a, b = search.project.order
+    if (search.project.auto_quantity or min(a.quantity, b.quantity) >= 4) and (
+            4*sum(group[0].zone.area for group in search.poses) <= search.width*search.depth+1e-7):
+        repeated = _opposed_pairs(search, repeat=True)
+        if repeated:
+            yield repeated
+    for grid in _axis_grids(search):
+        yield _repeat_grid(search, grid, ((), ()))
+        for extra in _edge_slots(search, grid):
+            yield _repeat_grid(search, grid, extra)
+
+
+def _paired_layers(search):
+    if not _can_pair(search):
+        return
     diagonal = _opposed_pairs(search)
     grid = _pair_grid(search)
     if grid is None:
@@ -638,11 +714,12 @@ def _paired_layers(search):
     return best
 
 
-def _repeat_grid(search, grid, extra):
+def _repeat_grid(search, grid, extra, partners=None):
     project = search.project
     a, b = project.order
     nx, ny, w, h, poses = grid
-    sizes = [nx*ny + len(slots) for slots in extra]
+    cells = nx*ny*(2 if partners else 1)
+    sizes = [cells + len(slots) for slots in extra]
     p = project.pallet
     # Keep both members of a kit together, even with different bundle heights.
     capacities = [min(search.capacity)]*2 if a.kit else search.capacity
@@ -657,11 +734,12 @@ def _repeat_grid(search, grid, extra):
                 if k % 256 == 0:
                     search.control.checkpoint()
                 level, cell = divmod(k, sizes[i])
-                if cell < nx*ny:
-                    row, col = divmod(cell, nx)
-                    slot = replace(pose, x=col*w+pose.x, y=row*h+pose.y)
+                if cell < cells:
+                    base = partners[i] if partners and cell % 2 else pose
+                    row, col = divmod(cell//2 if partners else cell, nx)
+                    slot = replace(base, x=col*w+base.x, y=row*h+base.y)
                 else:
-                    slot = extra[i][cell-nx*ny]
+                    slot = extra[i][cell-cells]
                 pallet.append(replace(slot, z=pose.z+level*search.heights[i]))
             remaining[i] -= count
         # Centre the actual occupied bounds, including the partial final pallet.
@@ -812,6 +890,14 @@ def compare_contours(project, pallets, rest, control):
             baseline = False
             if _minimum_height_reached(search, pallets, rest):
                 return pallets, rest
+        for candidate in _extra_pairs(search):
+            score = search.score(*candidate)
+            if score > best or (score == best and
+                                _footprint_score(search, candidate[0]) < _footprint_score(search, pallets)):
+                pallets, rest = candidate
+                best, baseline = score, False
+                if _minimum_height_reached(search, pallets, rest):
+                    return pallets, rest
         if not any(row.kit for row in project.order) and (not project.auto_quantity or len(project.order) == 1):
             for i, row in enumerate(project.order):
                 if (row.bundle.mode not in ("polygonal", "polygonal_stack")

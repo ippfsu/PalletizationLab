@@ -357,3 +357,42 @@ def test_diagonal_rejects_oversized_block_before_intersections(tmp_path, monkeyp
     search = contours._Search(project, SearchControl())
     monkeypatch.setattr(contours, "_pair_clearance", lambda *args: pytest.fail("oversized pair"))
     assert contours._opposed_pairs(search) is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_separate_axis_contacts_fill_six_recesses(tmp_path, reverse):
+    # The square touches two separate shoulders. Neither has a corner at (50, 50).
+    a = profile(tmp_path/'recess', [(0, 0), (100, 0), (100, 20), (90, 20),
+                                    (90, 50), (70, 50), (70, 30), (30, 30), (30, 70),
+                                    (50, 70), (50, 90), (20, 90), (20, 100), (0, 100)], 6)
+    b = item(50, 50, 100, 6)
+    a.kit = b.kit = 1
+    a.bundle.mirror_enabled = False
+    project = Project(pallet=PalletSettings(300, 200, 10, 110, 0),
+                      order=[b, a] if reverse else [a, b])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    assert Counter(p.item for p in pallets[0]) == {0: 6, 1: 6}
+    assert not any(p.flipped for p in pallets[0])
+    layer = MixedLayer(project, pallets[0])
+    shapes = [layer.profile(p) for p in layer.placements]
+    assert union_all(shapes).bounds == pytest.approx((0, 0, 300, 200))
+    assert union_all(shapes).area == pytest.approx(sum(g.area for g in shapes), abs=1e-7)
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_repeat_diagonal_block_at_exact_pitch(tmp_path, auto):
+    a = profile(tmp_path/'tips', [(0, 40), (70, 40), (70, 0), (440, 0),
+                                  (440, 40), (510, 40), (510, 560), (440, 560),
+                                  (440, 600), (70, 600), (70, 560), (0, 560)], 4)
+    b = item(420, 550, 100, 4)
+    a.kit = b.kit = 1
+    project = Project(pallet=PalletSettings(2320, 930, 144, 244, 0),
+                      order=[a, b], auto_quantity=auto)
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 1
+    assert Counter(p.item for p in pallets[0]) == {0: 4, 1: 4}
+    layer = MixedLayer(project, pallets[0])
+    shapes = [layer.profile(p) for p in layer.placements]
+    assert union_all(shapes).bounds == pytest.approx((0, 0, 2320, 930))
+    assert union_all(shapes).area == pytest.approx(sum(g.area for g in shapes), abs=1e-7)
