@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox,
 )
 
-from shapely import STRtree, affinity, box, shortest_line
+from shapely import STRtree, affinity, box, shortest_line, get_parts
 
 from geometry.manual_contact import first_contact
-from geometry.manual_validation import collision_zone
+from geometry.manual_validation import collision_zone, contact_fraction, Report
 from models.manual_layer import ManualLayer, ManualPlacement
 
 
@@ -42,7 +42,7 @@ class LayerView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setToolTip("Колесо — масштаб, зажатое колесо — панорама, Home — вся схема")
-        self.setMinimumSize(550, 380)
+        self.setMinimumSize(500, 240)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
@@ -104,8 +104,7 @@ class LayerView(QGraphicsView):
             self.editor.place(location.x(), -location.y(), event.modifiers())
             return
         self.setFocus()
-        item = self.itemAt(point)
-        index = item.data(0) if item else None
+        index = next((item.data(0) for item in self.items(point) if item.data(0) is not None), None)
         if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
             if index is not None:
                 self.editor.selection.symmetric_difference_update({index})
@@ -117,7 +116,7 @@ class LayerView(QGraphicsView):
             self.band.show()
         if index not in self.editor.selection:
             self.editor.selected = index
-        self.drag_origin = location if self.editor.selected is not None else None
+        self.drag_origin = point if self.editor.selected is not None else None
         self.editor.redraw()
 
     def mouseMoveEvent(self, event):
@@ -131,7 +130,7 @@ class LayerView(QGraphicsView):
         elif self.frame_origin is not None:
             self.band.setGeometry(QRect(self.frame_origin, event.position().toPoint()).normalized())
         elif self.drag_origin is not None:
-            self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.drag_origin, event.modifiers())
+            self.editor.preview_move(self.mapToScene(event.position().toPoint()) - self.mapToScene(self.drag_origin), event.modifiers())
         else:
             super().mouseMoveEvent(event)
 
@@ -147,7 +146,7 @@ class LayerView(QGraphicsView):
                                      if item.data(0) is not None}
             self.editor.redraw()
         elif event.button() == Qt.MouseButton.LeftButton and self.drag_origin is not None:
-            delta = self.mapToScene(event.position().toPoint()) - self.drag_origin
+            delta = self.mapToScene(event.position().toPoint()) - self.mapToScene(self.drag_origin)
             self.drag_origin = None
             self.editor.finish_move(delta, event.modifiers())
         else:
@@ -161,6 +160,8 @@ class ManualLayerDialog(QDialog):
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(820, 650)
         self.layer = layer
+        self.report = Report()
+        self.report_z = 0
         self.invalid = set()
         self.undo_stack = deque(maxlen=100)
         self.redo_stack = deque(maxlen=100)
@@ -242,16 +243,26 @@ class ManualLayerDialog(QDialog):
             button.clicked.connect(lambda checked=False, x=dx, y=dy: self.to_contact(x, y))
             self.contact_buttons.append(button)
             contact.addWidget(button)
+        self.above = QCheckBox("Уровень выше")
+        self.above.toggled.connect(self.redraw)
+        contact.addWidget(self.above)
+        self.locate = QPushButton("К ошибке")
+        self.locate.clicked.connect(self.locate_error)
+        contact.addWidget(self.locate)
         contact.addStretch()
         self.block_button = QPushButton("Повторить блок…")
         self.block_button.clicked.connect(self.repeat_dialog)
         contact.addWidget(self.block_button)
         for key in ("Ctrl+A", "Ctrl+Ф"):
             QShortcut(key, self, activated=self.select_all)
+        self.details = QLabel()
+        self.details.setWordWrap(True)
         self.info = QLabel()
+        self.info.setWordWrap(True)
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
         self.status.setWordWrap(True)
         layout.addWidget(self.info)
+        layout.addWidget(self.details)
         layout.addWidget(self.status)
         self.actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
@@ -345,6 +356,46 @@ class ManualLayerDialog(QDialog):
             self.layer.placements[index] = replace(p, x_mm=p.x_mm + dx, y_mm=p.y_mm + dy)
         self.refresh_after_edit("Положение сохранено.")
 
+    def locate_error(self):
+        keys = sorted(self.report.invalid)
+        if not keys:
+            return
+        current = (self.report_z, self.selected)
+        z, index = keys[(keys.index(current)+1) % len(keys)] if current in keys else keys[0]
+        if z != self.report_z:
+            if isinstance(self.layer, ManualLayer):
+                self.single_level.setCurrentIndex(round((z-self.layer.base_height_mm)/self.layer.bundle_height_mm))
+            else:
+                self.level.setCurrentIndex(self.level.findData(z))
+        self.selected = index
+        self.redraw()
+        self.view.centerOn(self.items_by_index[index])
+
+    def upper_shapes(self):
+        if self.layer.z+1 < len(self.layer.groups):
+            for p in self.layer.groups[self.layer.z+1]:
+                yield self.layer.profile(p)
+
+    def describe_selection(self):
+        if len(self.selection) != 1:
+            return ""
+        i = self.selected
+        p = self.layer.placements[i]
+        key = self.report_z, i
+        shape = self.layer.profile(p)
+        percent = self.report.contacts.get(key)
+        label = "Опора"
+        if percent is None:
+            label = "Настил"
+            percent = 100*contact_fraction(shape, self.layer.pallet)
+        angle = p.rotated*90 + p.half_turned*180
+        flip = " · перевёрнута" if p.flipped else ""
+        text = f"Пачка № {i+1} · {angle}°{flip} · {label} {percent:.2f}% ({shape.area*percent/100:.2f} мм²)"
+        for kind, region in self.report.regions.get(key, ()):
+            label = {"support": "Без опоры", "collision": "Пересечение", "outside": "За пределом свеса"}[kind]
+            text += f" · {label} {region.area:.3f} мм²"
+        return text
+
     def redraw(self):
         self.items_by_index = {}
         self.snap_bounds = []
@@ -362,7 +413,7 @@ class ManualLayerDialog(QDialog):
         for index, placement in enumerate(self.layer.placements):
             selected = index in self.selection
             color = self.fill_color(placement, selected)
-            pen = QPen(QColor("#36516d"))
+            pen = QPen(QColor("#005cb5"), 2) if selected else QPen(QColor("#36516d"))
             if index in self.invalid:
                 pen = QPen(QColor("#bc1929"), 3)
             pen.setCosmetic(True)
@@ -373,6 +424,21 @@ class ManualLayerDialog(QDialog):
             self.items_by_index[index] = item
             item.setData(0, index)
             item.setZValue(2 if selected else 1)
+            for kind, region in self.report.regions.get((self.report_z, index), ()):
+                for part in get_parts(region):
+                    if part.geom_type != "Polygon" or part.is_empty:
+                        continue
+                    color = "#ee8700" if kind == "support" else "#d81727"
+                    hatch = scene.addPath(outline_path(part), QPen(Qt.PenStyle.NoPen),
+                                          QBrush(QColor(color), Qt.BrushStyle.BDiagPattern))
+                    hatch.setParentItem(item)
+                    hatch.setData(0, index)
+        if self.above.isChecked():
+            pen = QPen(QColor("#796097"), 1, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            for shape in self.upper_shapes():
+                scene.addPath(outline_path(shape), pen).setZValue(3)
+        self.locate.setEnabled(bool(self.report.invalid))
         self.spatial_index = STRtree(self.zones)
         self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
         self.snap_bounds.extend(self.context_bounds())
@@ -382,10 +448,20 @@ class ManualLayerDialog(QDialog):
         self.undo_button.setEnabled(bool(self.undo_stack))
         self.redo_button.setEnabled(bool(self.redo_stack))
         self.flip_button.setEnabled(len(self.selection) == 1 and
-                                    self.layer.can_flip(self.layer.placements[self.selected]))
+                                    (self.layer.placements[self.selected].flipped or
+                                     self.layer.can_flip(self.layer.placements[self.selected])))
         for button in (self.reverse_button, self.rotate_button, self.duplicate_button, self.remove_button, self.block_button):
             button.setEnabled(bool(self.selection))
         self.info.setText(f"Пачек на слое: {len(self.layer.placements)}  ·  Слоёв: {self.layer.layers}  ·  Выбрано: {len(self.selection)}")
+        if self.layer.placements:
+            bounds = self.snap_bounds[:len(self.layer.placements)]
+            x0, y0, x1, y1 = [op(values) for op, values in zip((min, min, max, max), zip(*bounds))]
+            _, _, length, width = self.layer.pallet.bounds
+            edges = " / ".join(f"{max(0, v):.2f}" for v in (-x0, x1-length, -y0, y1-width))
+            self.info.setText(self.info.text() + f" · Слой {x1-x0:.2f} × {y1-y0:.2f} мм"
+                              f" · Свес слева / справа / спереди / сзади {edges} мм")
+        self.details.setText(self.describe_selection())
+        self.details.setVisible(bool(self.details.text()))
         if self.selection:
             x, y, right, top = self.selection_bounds()
             self.info.setText(self.info.text() + f"  ·  {right-x:.3f} × {top-y:.3f} мм")
@@ -603,7 +679,7 @@ class ManualLayerDialog(QDialog):
     def flip(self):
         self.pending = None
         current = self.layer.placements[self.selected]
-        if self.layer.can_flip(current):
+        if current.flipped or self.layer.can_flip(current):
             self.apply_placement(replace(current, flipped=not current.flipped), self.selected)
 
     def remove(self):
@@ -645,6 +721,7 @@ class ManualLayerDialog(QDialog):
         report = self.layer.validate()
         layer = self.layer
         z = round(layer.base_height_mm + layer.z*layer.bundle_height_mm, 9)
+        self.report, self.report_z = report, z
         self.invalid = {i for level, i in report.invalid if level == z}
         self.split_button.setVisible(not layer.independent)
         self.single_level.setVisible(layer.independent)

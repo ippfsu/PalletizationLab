@@ -14,9 +14,9 @@ from optimization.strips import Block, pack_strips
 from optimization.search_control import SearchControl, SearchStopped
 
 
-def _poses(geometry):
+def _poses(geometry, mirror_enabled=True):
     poses = []
-    for flipped in (False, True):
+    for flipped in ((False, True) if mirror_enabled else (False,)):
         for angle in range(0, 360, 90):
             shape = orient(geometry, angle, flipped)
             if any(shape.equals(other) for other, _ in poses):
@@ -246,7 +246,7 @@ def _footprint(items):
             (max(p.top for p in items) - min(p.y_mm for p in items)))
 
 
-def optimize_polygonal(*, geometry, control=None, **options):
+def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options):
     if not isinstance(geometry, Polygon) or not geometry.is_valid or geometry.area <= 0:
         raise ValueError("Для расчёта нужен корректный замкнутый DXF-контур.")
     control = control or SearchControl()
@@ -276,7 +276,7 @@ def optimize_polygonal(*, geometry, control=None, **options):
     best = baseline
     try:
         if best is None or best.bundles_per_layer < upper or upper == 2:
-            poses = [(s, p) for s, p in _poses(zone) if p.length_mm <= width and p.width_mm <= height]
+            poses = [(s, p) for s, p in _poses(zone, mirror_enabled) if p.length_mm <= width and p.width_mm <= height]
             target = best.bundles_per_layer if best else 0
             for name, items in _layouts(zone, poses, width, height, target, control):
                 tighter = (best and len(items) == best.bundles_per_layer == 2 and

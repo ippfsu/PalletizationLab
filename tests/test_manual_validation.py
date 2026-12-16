@@ -93,3 +93,44 @@ def test_invalid_repeated_result_never_replaces_previous_pallet():
     page = SimpleNamespace(window=SimpleNamespace(start_calculation=run), pallets=original)
     MixedPage.run_layout(page, project, None, template=(Piece(0, 0),))
     assert page.pallets == original
+
+
+def test_error_navigation_highlights_material_and_stock():
+    app = QApplication.instance() or QApplication([])
+    project = Project(order=[item(100, 100, 100, 3)])
+    dialog = MixedDialog(project, [])
+    dialog.repeat.setChecked(False)
+    dialog.apply_placement(Piece(0, 0), None)
+    dialog.copy_to(dialog.layer.z + 100)
+    dialog.translate_selection(10, 0)
+    dialog.level.setCurrentIndex(0)
+    assert not dialog.apply_button.isEnabled()
+    dialog.locate.click()
+    assert dialog.level.currentIndex() == 1
+    assert "90.00%" in dialog.details.text()
+    assert "1000.000 мм²" in dialog.details.text()
+    assert "осталось 1" in dialog.details.text()
+    assert dialog.items_by_index[0].childItems()
+    dialog.translate_selection(-10, 0)
+    assert dialog.apply_button.isEnabled()
+    assert not dialog.items_by_index[0].childItems()
+    dialog.close()
+
+
+def test_disabled_flip_can_be_reversed():
+    from gui.manual_layer_dialog import ManualLayerDialog
+    from models.manual_layer import ManualPlacement
+    from tests.test_manual_layer import layer
+    from optimization.polygonal import _poses
+
+    app = QApplication.instance() or QApplication([])
+    shape = box(0, 0, 40, 20).difference(box(20, 10, 50, 30))
+    assert not any(p.flipped for _, p in _poses(shape, False))
+    model = layer(shape, [ManualPlacement(0, 0, flipped=True)])
+    model.bundle.mirror_enabled = False
+    dialog = ManualLayerDialog(model)
+    dialog.select_all()
+    assert not dialog.apply_button.isEnabled()
+    dialog.flip_button.click()
+    assert dialog.apply_button.isEnabled() and not dialog.flip_button.isEnabled()
+    dialog.close()

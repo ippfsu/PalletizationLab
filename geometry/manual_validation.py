@@ -15,6 +15,8 @@ class Report:
     invalid: set = field(default_factory=set)
     hole: bool = False
     minimum: tuple | None = None
+    contacts: dict = field(default_factory=dict)
+    regions: dict = field(default_factory=lambda: defaultdict(list))
 
     def add(self, reason, *keys):
         self.errors.setdefault(reason, keys)
@@ -50,6 +52,7 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
         checkpoint()
         z, _ = body.key
         if not boundary.covers(body.material):
+            report.regions[body.key].append(("outside", body.material.difference(envelope)))
             report.add("За рабочей областью — превышен свес", body.key)
         if z < base - 1e-8 or body.top > limit + 1e-8 or body.top <= z:
             report.add("Нарушен предел высоты", body.key)
@@ -62,9 +65,12 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
             other = bodies[j]
             if z >= other.top - 1e-8 or other.key[0] >= body.top - 1e-8:
                 continue
-            if zones[i].intersection(zones[j]).area <= 1e-8:
+            overlap = zones[i].intersection(zones[j])
+            if overlap.area <= 1e-8:
                 continue
-            if body.material.intersection(other.material).area > 1e-8:
+            material = body.material.intersection(other.material)
+            if material.area > 1e-8:
+                overlap = material
                 reason = "Контуры пачек пересекаются"
             elif any(Polygon(r).covers(b.material) for a, b in ((body, other), (other, body))
                      for r in a.material.interiors):
@@ -72,6 +78,8 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
                 reason = "Пачка внутри замкнутого отверстия"
             else:
                 reason = "Пересечение габаритов в режиме DXF по габаритам"
+            for key in (body.key, other.key):
+                report.regions[key].append(("collision", overlap))
             report.add(reason, body.key, other.key)
 
     for z, level in levels.items():
@@ -79,8 +87,10 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
         for body in level:
             checkpoint()
             percent = 100 * contact_fraction(body.material, support)
+            report.contacts[body.key] = percent
             if report.minimum is None or percent < report.minimum[0]:
                 report.minimum = percent, z
             if percent + 1e-7 < threshold or percent == 0:
+                report.regions[body.key].append(("support", body.material.difference(support)))
                 report.add("Недостаточная опора", body.key)
     return report

@@ -112,6 +112,7 @@ class MixedDialog(ManualLayerDialog):
         repeat = self.repeat.isChecked() and bool(self.layer.placements)
         report = self.layer.validate(repeat)
         z = self.layer.project.pallet.base_height_mm if repeat else self.layer.z
+        self.report, self.report_z = report, z
         self.invalid = {i for level, i in report.invalid if level == z}
         if not repeat:
             counts = self.reserved + Counter(p.item for p in pieces)
@@ -177,6 +178,27 @@ class MixedDialog(ManualLayerDialog):
 
     def context_bounds(self):
         return (shape.bounds for shape in self.layer.context())
+
+    def upper_shapes(self):
+        for z in sorted(self.layer.groups):
+            if z > self.layer.z and self.layer.groups[z]:
+                for p in self.layer.groups[z]:
+                    yield self.layer.profile(p)
+                break
+
+    def describe_selection(self):
+        text = super().describe_selection()
+        if not text:
+            return ""
+        i = self.layer.placements[self.selected].item
+        row = self.layer.project.order[i]
+        text = f"Поз. {i+1} · {row.name} · " + text
+        if not self.layer.project.auto_quantity and not self.repeat.isChecked():
+            count = self.reserved[i] + sum(p.item == i for level in self.layer.groups.values() for p in level)
+            boxes = row.boxes_for(count)
+            target = row.boxes_for(row.quantity)
+            text += f" · Заказ {target} кор. · размещено {boxes} · осталось {max(0, target-boxes)}"
+        return text
 
     def draw_context(self, scene):
         pen = QPen(QColor("#858d95"))

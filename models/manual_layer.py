@@ -96,6 +96,10 @@ class ManualLayer:
                           for i, p in enumerate(pieces))
         threshold = self.optimization.minimum_support_percent if self.optimization else 95
         report = validate(bodies, self.envelope, self.base_height_mm, self.limit, threshold)
+        for index, group in enumerate(self.groups):
+            for i, piece in enumerate(group):
+                if piece.flipped and not self.can_flip(piece):
+                    report.add("Переворот запрещён", (round(self.base_height_mm+index*self.bundle_height_mm, 9), i))
         if self.optimization and self.optimization.layer_mode == "vertical":
             for lower, upper in zip(self.groups, self.groups[1:]):
                 if not set(upper).issubset(lower):

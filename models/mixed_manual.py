@@ -97,6 +97,10 @@ class MixedLayer:
                                    bundle.mode == "dxf_bounds"))
         report = validate(bodies, self.envelope, base, pallet.max_total_height_mm,
                         self.project.optimization.minimum_support_percent, checkpoint)
+        for z, group in levels.items():
+            for i, piece in enumerate(group):
+                if piece.flipped and not self.project.order[piece.item].bundle.mirror_enabled:
+                    report.add("Переворот запрещён", (base if repeat else z, i))
         if not repeat and self.project.optimization.layer_mode == "vertical":
             from optimization.bonding import vertical
             if not vertical(self.project, self.positions()):

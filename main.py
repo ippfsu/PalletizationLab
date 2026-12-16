@@ -89,6 +89,7 @@ class MainWindow(QMainWindow):
         for signal in (page.layer_mode.currentIndexChanged, page.allow_loss.toggled, page.alternate.toggled):
             signal.connect(self.mark_single_stale)
             signal.connect(self.mixed_page.reset_result)
+        page.mirror_enabled.toggled.connect(self.mark_single_stale)
         page.bundle_mode.currentIndexChanged.connect(self.mark_single_stale)
         page.objective.currentIndexChanged.connect(self.mark_single_stale)
 
@@ -527,7 +528,8 @@ class MainWindow(QMainWindow):
             mode = self.project.bundle.mode
             if mode in ("polygonal", "polygonal_stack"):
                 optimizer = optimize_polygonal_stack if mode == "polygonal_stack" else optimize_polygonal
-                solver = partial(optimizer, geometry=self.pallet_page.dxf_geometry)
+                solver = partial(optimizer, geometry=self.pallet_page.dxf_geometry,
+                                 mirror_enabled=self.project.bundle.mirror_enabled)
             else:
                 mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
                 solver = partial(optimize_rectangular, material=self.pallet_page.dxf_geometry if use_dxf_bounds else None)

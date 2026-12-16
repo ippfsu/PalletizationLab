@@ -844,7 +844,7 @@ def _dense_layers(search, index, incumbent):
                 return
 
     variants = optimize_polygonal(
-        geometry=geometry, control=control, pallet_length_mm=p.length_mm,
+        geometry=geometry, control=control, mirror_enabled=b.mirror_enabled, pallet_length_mm=p.length_mm,
         pallet_width_mm=p.width_mm, max_overhang_mm=p.max_overhang_mm,
         base_height_mm=p.base_height_mm, max_total_height_mm=p.max_total_height_mm,
         bundle_height_mm=b.bundle_height_mm, boxes_per_bundle=b.boxes_per_bundle,
