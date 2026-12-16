@@ -515,6 +515,7 @@ def _pair_clearance(search, zone, opposite, limit):
 
 def _opposed_pairs(search):
     """Place two copies of a pair in opposite corners, parallel or turned."""
+    from functools import lru_cache
     from itertools import product
 
     a, b = search.project.order
@@ -525,11 +526,26 @@ def _opposed_pairs(search):
     best = None
     p = search.project.pallet
     offsets = {}
+    @lru_cache(maxsize=64)
+    def ranking(width, depth):
+        fits = []
+        for turn, w, h in ((False, width, depth), (True, depth, width)):
+            if w <= search.width+1e-8 and h <= search.depth+1e-8:
+                fits.append((max(0., w-p.length_mm, h-p.width_mm),
+                             round(w, 3)*round(h, 3), turn))
+        return min(fits, default=None)
+
+    sizes = {id(col): col.zone.bounds[2:] for group in search.poses for col in group}
     for first, second, opposed in product(*search.poses, (False, True)):
         search.control.checkpoint()
-        _, _, ax, ay = first.zone.bounds
-        _, _, bx, by = second.zone.bounds
+        ax, ay = sizes[id(first)]
+        bx, by = sizes[id(second)]
         width, depth = ax+bx, ay+by
+        # A nonnegative clearance can only increase the envelope. Reject
+        # impossible or strictly worse blocks before intersecting polygons.
+        rank = ranking(width, depth)
+        if rank is None or (best and rank[:2] > best[0][:2]):
+            continue
         # Only the profile larger in both dimensions can meet its opposite.
         # Slide the shorter member up by the same amount to keep the two
         # unlike neighbours in contact on each side of the block.
@@ -548,17 +564,14 @@ def _opposed_pairs(search):
                 offsets[key] = _pair_clearance(search, zone, other, abs(ay-by))
             gap = offsets[key]
             depth += gap
-        fits = []
-        for turn, w, h in ((False, width, depth), (True, depth, width)):
-            if w <= search.width+1e-8 and h <= search.depth+1e-8:
-                # Preserve the original symmetric layout for unshifted ties.
-                # Treat sub-micron DXF differences as ties for ranking only.
-                fits.append(((max(0., w-p.length_mm, h-p.width_mm),
-                              round(w, 3)*round(h, 3), first.pose.flipped + second.pose.flipped,
-                              opposed if gap else not opposed), turn))
-        if not fits:
-            continue
-        score, turn = min(fits)
+            if gap:
+                rank = ranking(width, depth)
+                if rank is None:
+                    continue
+        overhang, area, turn = rank
+        # Preserve the original symmetric layout for unshifted ties.
+        score = (overhang, area, first.pose.flipped + second.pose.flipped,
+                 opposed if gap else not opposed)
         if best and score >= best[0]:
             continue
         y1, y2 = (0., gap) if ay >= by else (gap, 0.)

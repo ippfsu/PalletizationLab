@@ -346,3 +346,14 @@ def test_opposed_pairs_slide_until_shoulders_clear(tmp_path, reverse):
     assert union_all(shapes).bounds == pytest.approx((20, -65, 1180, 865), abs=1e-5)
     for i, shape in enumerate(shapes):
         assert all(shape.intersection(other).area < 1e-8 for other in shapes[:i])
+
+
+def test_diagonal_rejects_oversized_block_before_intersections(tmp_path, monkeypatch):
+    from optimization import mixed_contours as contours
+
+    a = profile(tmp_path/'large', [(0, 0), (80, 0), (80, 70), (0, 80)], 2)
+    b = item(50, 50, 100, 2)
+    project = Project(pallet=PalletSettings(150, 100, 10, 110, 0), order=[a, b])
+    search = contours._Search(project, SearchControl())
+    monkeypatch.setattr(contours, "_pair_clearance", lambda *args: pytest.fail("oversized pair"))
+    assert contours._opposed_pairs(search) is None
