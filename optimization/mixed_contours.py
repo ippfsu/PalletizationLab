@@ -292,7 +292,7 @@ def _pair_grid(search, first=0, second=1):
     return best
 
 
-def _axis_grids(search):
+def _axis_grids(search, first=0, second=1):
     """Combine contacts on different edges, including corners with no shared vertex."""
     from collections import Counter
     from itertools import product
@@ -304,7 +304,7 @@ def _axis_grids(search):
         return sorted(counts, key=lambda x: (-counts[x], abs(x), x))[:12]
 
     found = set()
-    for a, b in product(*search.poses):
+    for a, b in product(search.poses[first], search.poses[second]):
         search.control.checkpoint()
         ax, ay = a.zone.bounds[2:]
         bx, by = b.zone.bounds[2:]
@@ -352,13 +352,14 @@ def _compatible(search, i, j):
             and (not a.kit or ((a.per_kit or 1) == (b.per_kit or 1) and a.quantity == b.quantity)))
 
 
-def _triples(search, ranked, selected):
-    """Fit one more item inside a pair's bounds without entering closed holes."""
+def _extend_blocks(search, grids, selected):
+    """Fit one more item inside a block's bounds without entering closed holes."""
     checked = 0
     found = set()
-    for _, i, j, grid in ranked:
+    for grid in grids:
         nx, ny, width, height, poses = grid
-        free = width*height - sum(search.poses[k][0].zone.area for k in (i, j))
+        ids = tuple(p.item for p in poses)
+        free = width*height - sum(search.poses[k][0].zone.area for k in ids)
         if free <= 1e-8:
             continue
         columns = []
@@ -367,8 +368,8 @@ def _triples(search, ranked, selected):
             option = next(col for col in search.poses[pose.item] if col.pose == origin)
             columns.append(replace(option, zone=affinity.translate(option.zone, pose.x, pose.y)))
         for k in selected:
-            key = (frozenset((i, j, k)), width, height)
-            if k in (i, j) or key in found or not _compatible(search, i, k):
+            key = (frozenset((*ids, k)), width, height)
+            if k in ids or key in found or not _compatible(search, ids[0], k):
                 continue
             if search.poses[k][0].zone.area > free + 1e-8:
                 continue
@@ -426,10 +427,35 @@ def _multi_pairs(search):
     # Try each block alone and with other disjoint blocks. Check triples first
     # so a fully packed single pallet can terminate the search early.
     pairs = [grid for _, _, _, grid in ranked]
-    triples = list(islice(_triples(search, ranked, selected), 12))
+    triples = list(islice(_extend_blocks(search, pairs, selected), 12))
     seen = set()
-    blocks = triples + pairs
-    for seed in blocks:
+    yield from _block_plans(search, triples + pairs, seen)
+
+    # Keep the original plans available even if the extended search times out.
+    if len(selected) >= 4:
+        quads = list(islice(_extend_blocks(search, triples, selected), 12))
+        yield from _block_plans(search, quads + triples + pairs, seen, len(quads))
+
+    sizes = {(i, j, grid[2], grid[3]) for _, i, j, grid in ranked}
+    alternatives = []
+    for i, j in options[:12]:
+        envelope = sum(search.poses[k][0].zone.envelope.area for k in (i, j))
+        for grid in _axis_grids(search, i, j):
+            w, h = grid[2:4]
+            if (i, j, w, h) in sizes or w*h >= envelope-1e-8:
+                continue
+            alternatives.append(grid)
+            break
+    if alternatives:
+        extra = list(islice(_extend_blocks(search, alternatives, selected), 12))
+        larger = list(islice(_extend_blocks(search, extra, selected), 12)) if len(selected) >= 4 else []
+        seeds = larger + extra + alternatives
+        yield from _block_plans(search, seeds + triples + pairs, seen, len(seeds))
+
+
+def _block_plans(search, blocks, seen, seed_count=None):
+    """Compare new blocks alone and together with disjoint compatible blocks."""
+    for seed in blocks[:seed_count]:
         used = {pose.item for pose in seed[-1]}
         chosen = [seed]
         for grid in blocks:
@@ -437,7 +463,7 @@ def _multi_pairs(search):
             if used.isdisjoint(ids):
                 chosen.append(grid)
                 used.update(ids)
-        key = frozenset(tuple(p.item for p in grid[-1]) for grid in chosen)
+        key = frozenset((grid[2], grid[3], tuple(p.item for p in grid[-1])) for grid in chosen)
         if len(chosen) > 1 and key not in seen:
             seen.add(key)
             yield _pack_blocks(search, chosen)

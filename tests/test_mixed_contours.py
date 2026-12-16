@@ -396,3 +396,50 @@ def test_repeat_diagonal_block_at_exact_pitch(tmp_path, auto):
     shapes = [layer.profile(p) for p in layer.placements]
     assert union_all(shapes).bounds == pytest.approx((0, 0, 2320, 930))
     assert union_all(shapes).area == pytest.approx(sum(g.area for g in shapes), abs=1e-7)
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_axis_pair_in_three_item_order_with_loose_strip(tmp_path, auto):
+    outer = profile(tmp_path/'outer', [(0, 0), (100, 0), (100, 20), (90, 20),
+                                      (90, 50), (70, 50), (70, 30), (30, 30), (30, 70),
+                                      (50, 70), (50, 90), (20, 90), (20, 100), (0, 100)], 12)
+    square = item(50, 50, 100, 12)
+    outer.kit = square.kit = 1
+    project = Project(pallet=PalletSettings(300, 240, 10, 210, 0),
+                      order=[item(100, 20, 100, 12), outer, square], auto_quantity=auto)
+    pallets, rest = pack(project, control=SearchControl())
+    if not auto:
+        assert rest == [0]*3
+    assert len(pallets) == 1
+    assert Counter(pos.item for pos in pallets[0]) == {0: 12, 1: 12, 2: 12}
+    layer = MixedLayer(project, pallets[0])
+    for pieces in layer.groups.values():
+        shapes = [layer.profile(piece) for piece in pieces]
+        merged = union_all(shapes)
+        assert layer.pallet.covers(merged)
+        assert merged.area == pytest.approx(sum(shape.area for shape in shapes))
+    assert MaterialSupport(project, SearchControl()).minimum(pallets[0])[0] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("auto,reverse,strip", [(False, False, False), (False, True, False),
+                                                (True, True, False), (False, False, True)])
+def test_four_item_kit_fills_one_open_cutout(tmp_path, auto, reverse, strip):
+    outer = profile(tmp_path/'frame', [(0, 0), (100, 0), (100, 100), (85, 100),
+                                       (85, 40), (15, 40), (15, 100), (0, 100)], 12)
+    rows = [outer] + [item(width, 60, 100, 12) for width in (15, 25, 30)]
+    for row in rows:
+        row.kit = 1
+    if reverse:
+        rows.reverse()
+    expected = {i: 6 for i in range(4)}
+    if strip:
+        rows.append(item(300, 20, 100, 2))
+        expected[4] = 1
+    project = Project(pallet=PalletSettings(300, 220 if strip else 200, 10, 210, 0),
+                      order=rows, auto_quantity=auto)
+    pallets, rest = pack(project, control=SearchControl())
+    if not auto:
+        assert rest == [0]*len(rows)
+    assert_full_mixed_deck(project, pallets)
+    for pieces in MixedLayer(project, pallets[0]).groups.values():
+        assert Counter(piece.item for piece in pieces) == expected
