@@ -1,6 +1,7 @@
 """3D viewport adapter. Uses PyVistaQt when installed; otherwise shows a clear placeholder."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -192,6 +193,17 @@ class DrawnPallet:
             self.caption.SetVisibility(number == 0)
         plotter.reset_camera()
 
+def _caption_font():
+    """VTK's built-in fonts omit Cyrillic glyphs."""
+    windows = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    for path in (windows / "arial.ttf", windows / "segoeui.ttf",
+                 Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                 Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf")):
+        if path.is_file():
+            return str(path)
+    return None
+
+
 def draw_pallet_scene(plotter, scene):
     """Submit each orientation as one instanced draw, then present one frame."""
     import pyvista as pv
@@ -234,7 +246,8 @@ def draw_pallet_scene(plotter, scene):
             plotter.add_actor(actor, reset_camera=False, render=False)
     caption = None
     if scene.caption:
-        caption = plotter.add_text(scene.caption, position="lower_left", font_size=9, color="white", render=False)
+        caption = plotter.add_text(scene.caption, position="lower_left", font_size=9,
+                                   color="white", font_file=_caption_font(), render=False)
     plotter.add_axes()
     plotter.set_background("#202833")
     plotter.view_isometric(render=False)
