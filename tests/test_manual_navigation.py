@@ -99,3 +99,33 @@ def test_history_returns_to_modified_level():
     dialog.redo_button.click()
     assert len(dialog.layer.positions()) == 2 and dialog.layer.z == z
     dialog.close()
+
+
+def test_shift_toggle_ctrl_arrows_and_exact_group_coordinates():
+    app = QApplication.instance() or QApplication([])
+    model = layer(box(0, 0, 10, 10), [ManualPlacement(10, 10), ManualPlacement(50, 50)])
+    dialog = ManualLayerDialog(model)
+    dialog.show()
+    app.processEvents()
+    view = dialog.view
+    canvas = view.viewport()
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=view.mapFromScene(QPointF(15, -15)))
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier,
+                     view.mapFromScene(QPointF(55, -55)))
+    assert dialog.selection == {0, 1}
+    dialog.step.setValue(.125)
+    QTest.keyClick(view, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    QTest.keyClick(view, Qt.Key.Key_Up)
+    assert model.placements == [ManualPlacement(11.25, 10.125), ManualPlacement(51.25, 50.125)]
+    dialog.x_field.setValue(12.375)
+    dialog.move_button.click()
+    dialog.relative.setChecked(True)
+    dialog.y_field.setValue(5.5)
+    dialog.move_button.click()
+    assert model.placements == [ManualPlacement(12.375, 15.625), ManualPlacement(52.375, 55.625)]
+    dialog.undo_button.click()
+    assert dialog.selection == {0, 1}
+    QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier,
+                     view.mapFromScene(QPointF(55, -55)))
+    assert dialog.selection == {0}
+    dialog.close()

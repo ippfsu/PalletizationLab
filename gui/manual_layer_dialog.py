@@ -6,7 +6,7 @@ from dataclasses import replace
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
+    QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
     QPushButton, QVBoxLayout,
 )
 
@@ -71,6 +71,18 @@ class LayerView(QGraphicsView):
         self.editor.zoom_label.setText(f"{target:.0%}")
         event.accept()
 
+    def keyPressEvent(self, event):
+        directions = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+                      Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}
+        if event.key() in directions and self.editor.selection and self.drag_origin is None:
+            dx, dy = directions[event.key()]
+            step = self.editor.step.value()
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                step *= 10
+            self.editor.translate_selection(dx * step, dy * step)
+            return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton and self.drag_origin is None:
             self.pan_origin = event.position().toPoint()
@@ -85,8 +97,16 @@ class LayerView(QGraphicsView):
         if self.editor.pending:
             self.editor.place(location.x(), -location.y())
             return
+        self.setFocus()
         item = self.itemAt(point)
-        self.editor.selected = item.data(0) if item else None
+        index = item.data(0) if item else None
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            if index is not None:
+                self.editor.selection.symmetric_difference_update({index})
+                self.editor.redraw()
+            return
+        if index not in self.editor.selection:
+            self.editor.selected = index
         self.drag_origin = location if self.editor.selected is not None else None
         self.editor.redraw()
 
@@ -172,6 +192,24 @@ class ManualLayerDialog(QDialog):
             for key in keys:
                 QShortcut(key, self, activated=button.click)
         layout.addWidget(self.view)
+        coordinates = QHBoxLayout()
+        layout.addLayout(coordinates)
+        self.relative = QCheckBox("Смещение")
+        self.relative.toggled.connect(self.show_coordinates)
+        coordinates.addWidget(self.relative)
+        self.x_field, self.y_field, self.step = QDoubleSpinBox(), QDoubleSpinBox(), QDoubleSpinBox()
+        for label, field in (("X", self.x_field), ("Y", self.y_field), ("Шаг", self.step)):
+            field.setDecimals(4)
+            field.setRange(.0001 if field is self.step else -1e7, 1e7)
+            field.setSuffix(" мм")
+            coordinates.addWidget(QLabel(label))
+            coordinates.addWidget(field)
+        self.step.setValue(1)
+        self.step.setToolTip("Стрелки — один шаг, Ctrl + стрелки — десять шагов")
+        self.move_button = QPushButton("Переместить")
+        self.move_button.clicked.connect(self.move_to_fields)
+        self.relative.setToolTip("Смещение от текущего положения вместо абсолютных координат угла выделения")
+        coordinates.addWidget(self.move_button)
         self.info = QLabel()
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
         self.status.setWordWrap(True)
@@ -187,6 +225,47 @@ class ManualLayerDialog(QDialog):
         layout.addWidget(self.actions)
         self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
 
+    @property
+    def selected(self):
+        return min(self.selection, default=None)
+
+    @selected.setter
+    def selected(self, index):
+        self.selection = set() if index is None else {index}
+
+    def selection_bounds(self):
+        shapes = [self.snap_bounds[i] for i in self.selection]
+        return tuple(op(axis) for op, axis in zip((min, min, max, max), zip(*shapes)))
+
+    def show_coordinates(self):
+        for field in (self.move_button, self.x_field, self.y_field):
+            field.setEnabled(bool(self.selection))
+        x = y = 0
+        if self.selection and not self.relative.isChecked():
+            x, y, _, _ = self.selection_bounds()
+        self.x_field.setValue(x)
+        self.y_field.setValue(y)
+        self.displayed_xy = self.x_field.value(), self.y_field.value()
+
+    def move_to_fields(self):
+        x, y = self.x_field.value(), self.y_field.value()
+        if not self.relative.isChecked():
+            left, bottom, _, _ = self.selection_bounds()
+            x = x - left if x != self.displayed_xy[0] else 0
+            y = y - bottom if y != self.displayed_xy[1] else 0
+        self.translate_selection(x, y)
+        self.view.setFocus()
+
+    def translate_selection(self, dx, dy):
+        if not dx and not dy:
+            return
+        self.remember()
+        self.pending = None
+        for index in self.selection:
+            p = self.layer.placements[index]
+            self.layer.placements[index] = replace(p, x_mm=p.x_mm + dx, y_mm=p.y_mm + dy)
+        self.refresh_after_edit("Положение сохранено.")
+
     def redraw(self):
         self.items_by_index = {}
         self.snap_bounds = []
@@ -201,7 +280,7 @@ class ManualLayerDialog(QDialog):
         scene.addPath(outline_path(self.layer.pallet), pen, QBrush(QColor("#eedec9")))
         self.draw_context(scene)
         for index, placement in enumerate(self.layer.placements):
-            selected = index == self.selected
+            selected = index in self.selection
             color = self.fill_color(placement, selected)
             pen = QPen(QColor("#36516d"))
             if index in self.invalid:
@@ -215,13 +294,17 @@ class ManualLayerDialog(QDialog):
             item.setZValue(2 if selected else 1)
         self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
         self.snap_bounds.extend(self.context_bounds())
+        self.show_coordinates()
         self.undo_button.setEnabled(bool(self.undo_stack))
         self.redo_button.setEnabled(bool(self.redo_stack))
-        self.flip_button.setEnabled(self.selected is not None and
+        self.flip_button.setEnabled(len(self.selection) == 1 and
                                     self.layer.can_flip(self.layer.placements[self.selected]))
         for button in (self.reverse_button, self.rotate_button, self.duplicate_button, self.remove_button):
-            button.setEnabled(self.selected is not None)
-        self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}")
+            button.setEnabled(bool(self.selection) if button is self.remove_button else len(self.selection) == 1)
+        self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}  ·  Выбрано: {len(self.selection)}")
+        if self.selection:
+            x, y, right, top = self.selection_bounds()
+            self.info.setText(self.info.text() + f"  ·  {right-x:.3f} × {top-y:.3f} мм")
 
     def draw_context(self, scene):
         pass
@@ -245,7 +328,8 @@ class ManualLayerDialog(QDialog):
     def preview_move(self, delta):
         current = self.layer.placements[self.selected]
         moved = self.moved_placement(delta)
-        self.items_by_index[self.selected].setPos(moved.x_mm-current.x_mm, current.y_mm-moved.y_mm)
+        for i in self.selection:
+            self.items_by_index[i].setPos(moved.x_mm-current.x_mm, current.y_mm-moved.y_mm)
 
     def moved_placement(self, delta):
         current = self.layer.placements[self.selected]
@@ -263,23 +347,27 @@ class ManualLayerDialog(QDialog):
         width, height = right - left, top - bottom
         bounds = self.snap_bounds.copy()
         if skip is not None:
-            del bounds[skip]
+            for i in sorted(self.selection, reverse=True):
+                del bounds[i]
         xs = [x for left, _, right, _ in bounds for x in (left, right, left - width, right - width)]
         ys = [y for _, bottom, _, top in bounds for y in (bottom, top, bottom - height, top - height)]
         tolerance = 5 / self.view.transform().m11()
 
         def nearest(value, guides):
             candidate = min(guides, key=lambda guide: abs(guide - value))
-            return candidate if abs(candidate - value) <= tolerance else round(value, 2)
+            return candidate if abs(candidate - value) <= tolerance else value
 
         return replace(placement, x_mm=nearest(x0, xs), y_mm=nearest(y0, ys))
 
 
     def finish_move(self, delta):
         if delta.isNull():
-            self.items_by_index[self.selected].setPos(0, 0)
+            for i in self.selection:
+                self.items_by_index[i].setPos(0, 0)
             return
-        self.apply_placement(self.moved_placement(delta), self.selected)
+        moved = self.moved_placement(delta)
+        current = self.layer.placements[self.selected]
+        self.translate_selection(moved.x_mm-current.x_mm, moved.y_mm-current.y_mm)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and (self.pending or self.view.drag_origin is not None):
@@ -289,7 +377,7 @@ class ManualLayerDialog(QDialog):
         super().keyPressEvent(event)
 
     def snapshot(self):
-        return getattr(self.layer, "z", None), tuple(self.layer.placements), self.selected
+        return getattr(self.layer, "z", None), tuple(self.layer.placements), self.selection.copy()
 
     def remember(self):
         self.undo_stack.append(self.snapshot())
@@ -306,7 +394,7 @@ class ManualLayerDialog(QDialog):
             self.selected = None
         target.append(self.snapshot())
         self.layer.placements[:] = placements
-        self.selected = selected
+        self.selection = selected
         self.refresh_after_edit("Действие отменено." if source is self.undo_stack else "Действие повторено.")
 
     def rotate(self, direction=1):
@@ -328,7 +416,8 @@ class ManualLayerDialog(QDialog):
     def remove(self):
         self.remember()
         self.pending = None
-        self.layer.placements.pop(self.selected)
+        for i in sorted(self.selection, reverse=True):
+            self.layer.placements.pop(i)
         self.selected = None
         self.refresh_after_edit("Пачка удалена.")
 
