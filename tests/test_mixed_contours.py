@@ -325,3 +325,24 @@ def test_opposed_pairs_reduce_overhang_without_intersection(tmp_path, auto, kit)
         merged = union_all(shapes)
         assert merged.bounds == pytest.approx((25, -65, 1175, 865))
         assert merged.area == pytest.approx(sum(shape.area for shape in shapes))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_opposed_pairs_slide_until_shoulders_clear(tmp_path, reverse):
+    # The shoulders are 40 mm deep, but the two heights differ by 50 mm.
+    # An unshifted diagonal intersects. Separating by 10 mm frees both tips.
+    a = profile(tmp_path/'tips', [(0, 40), (70, 40), (70, 0), (440, 0),
+                                  (440, 40), (510, 40), (510, 560), (440, 560),
+                                  (440, 600), (70, 600), (70, 560), (0, 560)], 2)
+    b = item(420, 550, 100, 2)
+    project = Project(pallet=PalletSettings(1200, 800, 144, 244, 100),
+                      order=[b, a] if reverse else [a, b])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 1
+    layer = MixedLayer(project, pallets[0])
+    shapes = [layer.profile(piece) for piece in layer.placements]
+    assert len(shapes) == 4
+    assert not any(piece.half_turned or piece.flipped for piece in layer.placements)
+    assert union_all(shapes).bounds == pytest.approx((20, -65, 1180, 865), abs=1e-5)
+    for i, shape in enumerate(shapes):
+        assert all(shape.intersection(other).area < 1e-8 for other in shapes[:i])

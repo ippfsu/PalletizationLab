@@ -496,8 +496,25 @@ def _edge_slots(search, grid):
                 yield extra
 
 
+def _pair_clearance(search, zone, opposite, limit):
+    """Find a safe vertical offset for two diagonal copies of the larger profile."""
+    if zone.intersection(opposite).area <= 1e-8:
+        return 0.
+    # At limit the bounding boxes touch. Retain the tested safe end even
+    # for concave profiles with several disconnected ranges of valid offsets.
+    low, high = 0., limit
+    while high-low > 1e-5:
+        search.control.checkpoint()
+        mid = (low+high)/2
+        if zone.intersection(affinity.translate(opposite, yoff=mid)).area > 1e-8:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
 def _opposed_pairs(search):
-    """Place two copies of a pair in opposite corners with 180° symmetry."""
+    """Place two copies of a pair in opposite corners, parallel or turned."""
     from itertools import product
 
     a, b = search.project.order
@@ -507,35 +524,52 @@ def _opposed_pairs(search):
         return
     best = None
     p = search.project.pallet
-    for first, second in product(*search.poses):
+    offsets = {}
+    for first, second, opposed in product(*search.poses, (False, True)):
         search.control.checkpoint()
         _, _, ax, ay = first.zone.bounds
         _, _, bx, by = second.zone.bounds
         width, depth = ax+bx, ay+by
+        # Only the profile larger in both dimensions can meet its opposite.
+        # Slide the shorter member up by the same amount to keep the two
+        # unlike neighbours in contact on each side of the block.
+        gap = 0.
+        if (ax-bx)*(ay-by) > 0:
+            larger = first if ax > bx else second
+            key = (id(larger), width, depth, opposed)
+            if key not in offsets:
+                zone = larger.zone if larger is first else affinity.translate(second.zone, xoff=ax)
+                if opposed:
+                    other = affinity.rotate(zone, 180, origin=(width/2, depth/2))
+                elif larger is first:
+                    other = affinity.translate(zone, bx, by)
+                else:
+                    other = affinity.translate(zone, -ax, ay)
+                offsets[key] = _pair_clearance(search, zone, other, abs(ay-by))
+            gap = offsets[key]
+            depth += gap
         fits = []
         for turn, w, h in ((False, width, depth), (True, depth, width)):
             if w <= search.width+1e-8 and h <= search.depth+1e-8:
-                fits.append(((max(0., w-p.length_mm, h-p.width_mm), w*h), turn))
+                # Preserve the original symmetric layout for unshifted ties.
+                # Treat sub-micron DXF differences as ties for ranking only.
+                fits.append(((max(0., w-p.length_mm, h-p.width_mm),
+                              round(w, 3)*round(h, 3), first.pose.flipped + second.pose.flipped,
+                              opposed if gap else not opposed), turn))
         if not fits:
             continue
         score, turn = min(fits)
         if best and score >= best[0]:
             continue
-        # Neighbours share at most a bounding edge. Only diagonally opposite
-        # copies of the larger profile can overlap inside the cell.
-        for zone in (first.zone, affinity.translate(second.zone, xoff=ax)):
-            opposite = affinity.rotate(zone, 180, origin=(width/2, depth/2))
-            if zone.intersection(opposite).area > 1e-8:
-                break
-        else:
-            bottom = (first.pose, replace(second.pose, x=ax))
-            top = (replace(first.pose, x=bx, y=by, half_turned=not first.pose.half_turned),
-                   replace(second.pose, y=ay, half_turned=not second.pose.half_turned))
-            if turn:
-                bottom = _turn_block(search, bottom, depth)
-                top = _turn_block(search, top, depth)
-                width, depth = depth, width
-            best = score, (1, 1, width, depth, bottom), ([top[0]], [top[1]])
+        y1, y2 = (0., gap) if ay >= by else (gap, 0.)
+        bottom = (replace(first.pose, y=y1), replace(second.pose, x=ax, y=y2))
+        top = (replace(first.pose, x=bx, y=by+y2, half_turned=first.pose.half_turned ^ opposed),
+               replace(second.pose, y=ay+y1, half_turned=second.pose.half_turned ^ opposed))
+        if turn:
+            bottom = _turn_block(search, bottom, depth)
+            top = _turn_block(search, top, depth)
+            width, depth = depth, width
+        best = score, (1, 1, width, depth, bottom), ([top[0]], [top[1]])
     if best:
         return _repeat_grid(search, best[1], best[2])
 
