@@ -302,3 +302,26 @@ def test_triple_keeps_single_layer_member_on_deck(tmp_path):
     pallets, _ = pack(project, control=SearchControl())
     assert len(pallets) == 1
     assert Counter(pos.item for pos in pallets[0]) == {0: 96, 1: 96, 2: 96}
+
+
+@pytest.mark.parametrize("auto,kit", [(False, 0), (True, 1)])
+def test_opposed_pairs_reduce_overhang_without_intersection(tmp_path, auto, kit):
+    a = profile(tmp_path/'shape', [(0, 50), (100, 50), (100, 0), (410, 0),
+                                   (410, 50), (510, 50), (510, 550), (410, 550),
+                                   (410, 600), (100, 600), (100, 550), (0, 550)], 4)
+    b = item(420, 550, 100, 4)
+    a.kit = b.kit = kit
+    project = Project(pallet=PalletSettings(1200, 800, 144, 344, 100),
+                      order=[a, b], auto_quantity=auto)
+    pallets, rest = pack(project, control=SearchControl())
+    assert len(pallets) == 1
+    if not auto:
+        assert rest == [0, 0]
+    layer = MixedLayer(project, pallets[0])
+    assert len(layer.groups) == 2
+    for pieces in layer.groups.values():
+        assert Counter(piece.item for piece in pieces) == {0: 2, 1: 2}
+        shapes = [layer.profile(piece) for piece in pieces]
+        merged = union_all(shapes)
+        assert merged.bounds == pytest.approx((25, -65, 1175, 865))
+        assert merged.area == pytest.approx(sum(shape.area for shape in shapes))

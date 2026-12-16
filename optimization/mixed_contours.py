@@ -1,6 +1,6 @@
 """Bounded mixed contour searches using repeated columns or independent levels."""
 from dataclasses import dataclass, replace
-from math import floor
+from math import ceil, floor
 
 from shapely import Polygon, affinity, box, union_all
 
@@ -496,6 +496,72 @@ def _edge_slots(search, grid):
                 yield extra
 
 
+def _opposed_pairs(search):
+    """Place two copies of a pair in opposite corners with 180° symmetry."""
+    from itertools import product
+
+    a, b = search.project.order
+    if not search.project.auto_quantity and a.quantity != b.quantity:
+        return
+    if search.heights[0] != search.heights[1] or search.capacity[0] != search.capacity[1]:
+        return
+    best = None
+    p = search.project.pallet
+    for first, second in product(*search.poses):
+        search.control.checkpoint()
+        _, _, ax, ay = first.zone.bounds
+        _, _, bx, by = second.zone.bounds
+        width, depth = ax+bx, ay+by
+        fits = []
+        for turn, w, h in ((False, width, depth), (True, depth, width)):
+            if w <= search.width+1e-8 and h <= search.depth+1e-8:
+                fits.append(((max(0., w-p.length_mm, h-p.width_mm), w*h), turn))
+        if not fits:
+            continue
+        score, turn = min(fits)
+        if best and score >= best[0]:
+            continue
+        # Neighbours share at most a bounding edge. Only diagonally opposite
+        # copies of the larger profile can overlap inside the cell.
+        for zone in (first.zone, affinity.translate(second.zone, xoff=ax)):
+            opposite = affinity.rotate(zone, 180, origin=(width/2, depth/2))
+            if zone.intersection(opposite).area > 1e-8:
+                break
+        else:
+            bottom = (first.pose, replace(second.pose, x=ax))
+            top = (replace(first.pose, x=bx, y=by, half_turned=not first.pose.half_turned),
+                   replace(second.pose, y=ay, half_turned=not second.pose.half_turned))
+            if turn:
+                bottom = _turn_block(search, bottom, depth)
+                top = _turn_block(search, top, depth)
+                width, depth = depth, width
+            best = score, (1, 1, width, depth, bottom), ([top[0]], [top[1]])
+    if best:
+        return _repeat_grid(search, best[1], best[2])
+
+
+def _footprint_score(search, pallets):
+    """Prefer less overhang, then a smaller envelope when order scores tie."""
+    p = search.project.pallet
+    largest, area = 0., 0.
+    for pallet in pallets:
+        x = y = float("inf")
+        right = back = -float("inf")
+        for n, pos in enumerate(pallet):
+            if n % 256 == 0:
+                search.control.checkpoint()
+            b = search.project.order[pos.item].bundle
+            a, c = b.box_length_mm, b.box_width_mm
+            if pos.rotated:
+                a, c = c, a
+            x, y = min(x, pos.x), min(y, pos.y)
+            right, back = max(right, pos.x+a), max(back, pos.y+c)
+        width, depth = right-x, back-y
+        largest = max(largest, width-p.length_mm, depth-p.width_mm)
+        area += width*depth
+    return round(largest, 7), round(area, 6)
+
+
 def _paired_layers(search):
     project = search.project
     if len(project.order) != 2 or min(search.capacity) < 1:
@@ -509,14 +575,19 @@ def _paired_layers(search):
         if (a.kit != b.kit or max(a.per_kit, b.per_kit) > 1
                 or (not project.auto_quantity and a.quantity != b.quantity)):
             return
+    diagonal = _opposed_pairs(search)
     grid = _pair_grid(search)
     if grid is None:
-        return
+        return diagonal
     best = _repeat_grid(search, grid, ((), ()))
     for extra in _edge_slots(search, grid):
         candidate = _repeat_grid(search, grid, extra)
         if search.score(*candidate) > search.score(*best):
             best = candidate
+    if diagonal and search.score(*diagonal) >= search.score(*best):
+        if (search.score(*diagonal) > search.score(*best) or
+                _footprint_score(search, diagonal[0]) < _footprint_score(search, best[0])):
+            return diagonal
     return best
 
 
@@ -561,7 +632,7 @@ def _repeat_grid(search, grid, extra):
     return pallets, [a.quantity, b.quantity] if project.auto_quantity else remaining
 
 
-def _dense_layers(search, index):
+def _dense_layers(search, index, incumbent):
     """Reuse the single-product nesting search, reserving columns for other products."""
     project, control = search.project, search.control
     p = project.pallet
@@ -572,6 +643,29 @@ def _dense_layers(search, index):
             (p.length_mm+2*p.max_overhang_mm)*(p.width_mm+2*p.max_overhang_mm)
             / Polygon(geometry.exterior).area >= 25001):
         return
+    ids = [i for i in range(len(project.order)) if i != index]
+    others, rest = [], [0]*len(project.order)
+    if ids:
+        subset = replace(project, order=[project.order[i] for i in ids])
+        packed, left = _pack_group(subset, control=control, template=())
+        for i, qty in zip(ids, left):
+            rest[i] = qty
+        others = [[replace(pos, item=ids[pos.item]) for pos in pallet] for pallet in packed]
+
+        # These pallets cannot move in this strategy. Skip expensive single-shape
+        # nesting if their footprint already rules out a lower one-pallet plan.
+        if incumbent[:2] == (0, -1) and len(others) == 1 and not any(rest):
+            target = -incumbent[2]
+            if any(pos.z+search.heights[pos.item] >= target for pos in others[0]):
+                return
+            levels = min(search.capacity[index], max(0, ceil((target-p.base_height_mm)/b.bundle_height_mm)-1))
+            occupied = sum(project.order[pos.item].bundle.box_length_mm *
+                           project.order[pos.item].bundle.box_width_mm
+                           for pos in others[0] if pos.z == p.base_height_mm)
+            if not levels or occupied + ceil(row.quantity/levels)*search.poses[index][0].zone.area > (
+                    search.width*search.depth + 1e-7):
+                return
+
     variants = optimize_polygonal(
         geometry=geometry, control=control, pallet_length_mm=p.length_mm,
         pallet_width_mm=p.width_mm, max_overhang_mm=p.max_overhang_mm,
@@ -582,15 +676,6 @@ def _dense_layers(search, index):
         return
     variant = variants[0]
     dx, dy = variant.display_offset()
-    ids = [i for i in range(len(project.order)) if i != index]
-    others, rest = [], [0]*len(project.order)
-    if ids:
-        subset = replace(project, order=[project.order[i] for i in ids])
-        packed, left = _pack_group(subset, control=control, template=())
-        for i, qty in zip(ids, left):
-            rest[i] = qty
-        others = [[replace(pos, item=ids[pos.item]) for pos in pallet] for pallet in packed]
-
     # Repeating the same columns guarantees full support even on the last partial level.
     remaining = row.quantity
     pallets = []
@@ -672,7 +757,9 @@ def compare_contours(project, pallets, rest, control):
             if _minimum_height_reached(search, pallets, rest):
                 return pallets, rest
         paired = _paired_layers(search)
-        if paired and search.score(*paired) > best:
+        if paired and (search.score(*paired) > best or
+                       (search.score(*paired) == best and
+                        _footprint_score(search, paired[0]) < _footprint_score(search, pallets))):
             pallets, rest = paired
             best = search.score(*paired)
             baseline = False
@@ -684,7 +771,7 @@ def compare_contours(project, pallets, rest, control):
                         or not row.bundle.mirror_enabled or search.capacity[i] <= 0
                         or (not project.auto_quantity and row.quantity < 2)):
                     continue
-                candidate = _dense_layers(search, i)
+                candidate = _dense_layers(search, i, best)
                 if candidate and search.score(*candidate) > best:
                     best = search.score(*candidate)
                     pallets, rest = candidate

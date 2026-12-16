@@ -172,7 +172,9 @@ class MixedPage(QWidget):
             for i, row in enumerate(self.rows):
                 b = row.bundle
                 self.cell(i, 0, row.name)
-                self.cell(i, 1, Path(b.dxf_source).name if b.dxf_source else "Прямоугольник")
+                source = (f"{Path(b.dxf_source).name} · контур №{b.dxf_candidate_index+1}"
+                          if b.dxf_source else "Прямоугольник")
+                self.cell(i, 1, source)
                 self.cell(i, 2, f"{b.box_length_mm:g} × {b.box_width_mm:g} × {b.bundle_height_mm:g}")
                 mode = NoWheelComboBox()
                 source = self.window.pallet_page.bundle_mode
