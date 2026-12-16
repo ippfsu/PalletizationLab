@@ -157,6 +157,11 @@ class ManualLayerDialog(QDialog):
     def __init__(self, layer, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Ручная укладка — вид сверху")
+        self.setStyleSheet("""
+            QPushButton:disabled { background: #f0f2f5; color: #788493; border-color: #dce2e8; }
+            QPushButton#applyLayout:enabled { background: #2367b1; color: white; }
+            QLabel#layoutStatus { font-weight: 600; }
+        """)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(820, 650)
         self.layer = layer
@@ -260,6 +265,7 @@ class ManualLayerDialog(QDialog):
         self.info = QLabel()
         self.info.setWordWrap(True)
         self.status = QLabel("Выберите пачку и перетащите её мышью.")
+        self.status.setObjectName("layoutStatus")
         self.status.setWordWrap(True)
         layout.addWidget(self.info)
         layout.addWidget(self.details)
@@ -267,6 +273,7 @@ class ManualLayerDialog(QDialog):
         self.actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = self.actions.button(QDialogButtonBox.StandardButton.Ok)
+        self.apply_button.setObjectName("applyLayout")
         self.apply_button.setText("Применить")
         self.actions.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         self.actions.accepted.connect(self.accept)
@@ -283,18 +290,28 @@ class ManualLayerDialog(QDialog):
         self.split_button.clicked.connect(self.split_levels)
         self.single_level = QComboBox()
         self.single_level.currentIndexChanged.connect(self.change_single_level)
+        self.repeat_single = QPushButton("Повторять выбранный слой")
+        self.repeat_single.setToolTip("Заменить все уровни копиями выбранного слоя от настила")
+        self.repeat_single.clicked.connect(self.use_single_template)
         self.copy_above = QPushButton("Копировать выше")
         self.copy_above.setToolTip("Копировать выделение или весь слой на следующий уровень")
         self.copy_above.clicked.connect(self.copy_up)
-        for widget in (self.split_button, self.single_level, self.copy_above):
+        for widget in (self.split_button, self.single_level, self.copy_above, self.repeat_single):
             bar.addWidget(widget)
 
+    def use_single_template(self):
+        self.remember(all_levels=True)
+        self.layer.groups = [list(self.layer.placements)]
+        self.layer.z = 0
+        self.layer.independent = False
+        self.pending = None
+        self.refresh_after_edit("Выбранный слой повторяется по всей высоте. Отмена окна вернёт исходную схему.")
+
     def split_levels(self):
+        self.remember(all_levels=True)
         layer = self.layer
         layer.groups = [list(layer.placements) for _ in range(max(1, layer.layers))]
         layer.independent = True
-        self.undo_stack.clear()
-        self.redo_stack.clear()
         self.refresh_after_edit("Уровни редактируются независимо.")
 
     def change_single_level(self, index):
@@ -398,6 +415,7 @@ class ManualLayerDialog(QDialog):
 
     def redraw(self):
         self.items_by_index = {}
+        self.guides = []
         self.snap_bounds = []
         self.zones = []
         scene = self.view.scene()
@@ -439,6 +457,11 @@ class ManualLayerDialog(QDialog):
             for shape in self.upper_shapes():
                 scene.addPath(outline_path(shape), pen).setZValue(3)
         self.locate.setEnabled(bool(self.report.invalid))
+        for _ in range(2):
+            guide = scene.addLine(0, 0, 0, 0, QPen(QColor("#078263"), 0, Qt.PenStyle.DashLine))
+            guide.setZValue(4)
+            guide.hide()
+            self.guides.append(guide)
         self.spatial_index = STRtree(self.zones)
         self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
         self.snap_bounds.extend(self.context_bounds())
@@ -462,9 +485,9 @@ class ManualLayerDialog(QDialog):
                               f" · Свес слева / справа / спереди / сзади {edges} мм")
         self.details.setText(self.describe_selection())
         self.details.setVisible(bool(self.details.text()))
-        if self.selection:
+        if self.selection and len(self.selection) != len(self.layer.placements):
             x, y, right, top = self.selection_bounds()
-            self.info.setText(self.info.text() + f"  ·  {right-x:.3f} × {top-y:.3f} мм")
+            self.info.setText(self.info.text() + f"  ·  Выделение {right-x:.3f} × {top-y:.3f} мм")
 
     def zone(self, piece, shape):
         return collision_zone(shape, self.layer.bundle.mode == "dxf_bounds")
@@ -527,6 +550,9 @@ class ManualLayerDialog(QDialog):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         if dialog.exec():
+            if (nx.value() > 1 and not dx.value()) or (ny.value() > 1 and not dy.value()):
+                self.status.setText("Задайте ненулевой шаг повторения.")
+                return
             if nx.value() * ny.value() * len(self.selection) > 10000:
                 self.status.setText("Слишком много пачек для одной операции. Уменьшите число повторов.")
                 return
@@ -569,6 +595,12 @@ class ManualLayerDialog(QDialog):
         moved = self.moved_placement(delta, modifiers)
         for i in self.selection:
             self.items_by_index[i].setPos(moved.x_mm-current.x_mm, current.y_mm-moved.y_mm)
+        left, bottom, right, top = self.layer.envelope.bounds
+        gx, gy = self.guides
+        gx.setLine(moved.x_mm, -bottom, moved.x_mm, -top)
+        gy.setLine(left, -moved.y_mm, right, -moved.y_mm)
+        gx.setVisible(abs(moved.x_mm-current.x_mm-delta.x()) > 1e-8)
+        gy.setVisible(abs(moved.y_mm-current.y_mm+delta.y()) > 1e-8)
 
     def moved_placement(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
         current = self.layer.placements[self.selected]
@@ -625,26 +657,35 @@ class ManualLayerDialog(QDialog):
 
 
     def finish_move(self, delta, modifiers=Qt.KeyboardModifier.NoModifier):
+        for guide in self.guides:
+            guide.hide()
+        for i in self.selection:
+            self.items_by_index[i].setPos(0, 0)
         if delta.isNull():
-            for i in self.selection:
-                self.items_by_index[i].setPos(0, 0)
             return
         moved = self.moved_placement(delta, modifiers)
         current = self.layer.placements[self.selected]
         self.translate_selection(moved.x_mm-current.x_mm, moved.y_mm-current.y_mm)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.view.frame_origin is not None:
+            self.view.band.hide()
+            self.view.frame_origin = None
+            return
         if event.key() == Qt.Key.Key_Escape and (self.pending or self.view.drag_origin is not None):
             self.pending = self.view.drag_origin = None
             self.refresh_after_edit("Операция отменена.")
             return
         super().keyPressEvent(event)
 
-    def snapshot(self):
-        return getattr(self.layer, "z", None), tuple(self.layer.placements), self.selection.copy()
+    def snapshot(self, all_levels=False):
+        if all_levels:
+            groups = tuple(tuple(level) for level in self.layer.groups)
+            return self.layer.z, groups, self.selection.copy(), self.layer.independent
+        return self.layer.z, tuple(self.layer.placements), self.selection.copy(), None
 
-    def remember(self):
-        self.undo_stack.append(self.snapshot())
+    def remember(self, all_levels=False):
+        self.undo_stack.append(self.snapshot(all_levels))
         self.redo_stack.clear()
         self.view.drag_origin = None
 
@@ -652,12 +693,18 @@ class ManualLayerDialog(QDialog):
         if not source:
             return
         self.pending = self.view.drag_origin = None
-        level, placements, selected = source.pop()
-        if level is not None and level != self.layer.z:
+        level, placements, selected, independent = source.pop()
+        if independent is not None:
+            target.append(self.snapshot(all_levels=True))
             self.layer.z = level
-            self.selected = None
-        target.append(self.snapshot())
-        self.layer.placements[:] = placements
+            self.layer.independent = independent
+            self.layer.groups = [list(group) for group in placements]
+        else:
+            if level != self.layer.z:
+                self.layer.z = level
+                self.selected = None
+            target.append(self.snapshot())
+            self.layer.placements[:] = placements
         self.selection = selected
         self.refresh_after_edit("Действие отменено." if source is self.undo_stack else "Действие повторено.")
 
@@ -725,6 +772,8 @@ class ManualLayerDialog(QDialog):
         self.invalid = {i for level, i in report.invalid if level == z}
         self.split_button.setVisible(not layer.independent)
         self.single_level.setVisible(layer.independent)
+        self.repeat_single.setVisible(layer.independent)
+        self.repeat_single.setEnabled(bool(layer.placements))
         self.copy_above.setVisible(layer.independent)
         if layer.independent:
             if len(layer.groups) < layer.fitting_layers and layer.groups[-1]:

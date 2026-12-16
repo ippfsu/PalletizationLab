@@ -188,3 +188,22 @@ def test_copy_levels_keeps_source_and_restores_target():
     single.copy_above.click()
     assert model.layer_sizes == (1, 1, 1)
     single.close()
+
+
+def test_switching_between_template_and_levels_is_reversible():
+    app = QApplication.instance() or QApplication([])
+    model = layer(box(0, 0, 10, 10), [ManualPlacement(0, 0)])
+    dialog = ManualLayerDialog(model)
+    dialog.split_levels()
+    dialog.single_level.setCurrentIndex(1)
+    dialog.select_all()
+    dialog.translate_selection(5, 0)
+    dialog.use_single_template()
+    assert not model.independent and model.placements[0].x_mm == 5
+    dialog.undo_button.click()
+    assert model.independent and model.z == 1
+    assert [level[0].x_mm for level in model.groups] == [0, 5, 0]
+    dialog.undo_button.click()
+    dialog.undo_button.click()
+    assert not model.independent and model.placements == [ManualPlacement(0, 0)]
+    dialog.close()
