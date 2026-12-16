@@ -36,7 +36,7 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
     if geometry is not None:
         caption = (f"DXF · {variant.stack_note}" if getattr(variant, "stack_note", "")
                    else "DXF по контуру · один слой" if getattr(variant, "polygonal", False)
-                   else "Ручная схема DXF" if manual
+                   else "Ручная схема" if manual
                    else "Раскладка рассчитана по габаритным прямоугольникам DXF")
     control.progress(0, "Подготовка 3D-модели")
     dx, dy = (0, 0) if manual else variant.display_offset()

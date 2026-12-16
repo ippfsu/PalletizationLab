@@ -87,6 +87,7 @@ class Project:
     results: dict[str, Any] = field(default_factory=dict)
     manual_layer: list[ManualPlacement] = field(default_factory=list)
     manual_active: bool = False
+    manual_levels: list[list[ManualPlacement]] = field(default_factory=list)
 
     order: list[OrderItem] = field(default_factory=list)
     auto_quantity: bool = False
@@ -99,8 +100,12 @@ class Project:
     def from_dict(cls, data: dict[str, Any]) -> "Project":
         try:
             manual = [ManualPlacement(**item) for item in data.get("manual_layer", [])]
+            levels = [[ManualPlacement(**piece) for piece in level]
+                      for level in data.get("manual_levels", [])]
+            if levels and (levels[0] != manual or not all(levels)):
+                raise ValueError("Повреждены ручные уровни.")
         except (TypeError, ValueError, OverflowError):
-            manual = []
+            manual, levels = [], []
         return cls(
             schema_version=int(data.get("schema_version", 1)),
             project_id=str(data.get("project_id") or uuid.uuid4()),
@@ -115,6 +120,7 @@ class Project:
             optimization=OptimizationSettings(**data.get("optimization", {})),
             results=data["results"] if isinstance(data.get("results"), dict) else {},
             manual_layer=manual,
+            manual_levels=levels,
             order=[OrderItem(row["name"], row["quantity"], BundleSettings(**row["bundle"]),
                              row.get("kit", 0), row.get("per_kit", 0),
                              row.get("group", 1), row.get("box_quantity", 0))

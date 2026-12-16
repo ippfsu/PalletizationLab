@@ -4,7 +4,7 @@ from collections import Counter
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QBrush, QColor, QPen
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QInputDialog
 
 from geometry.manual_validation import collision_zone
 from gui.manual_layer_dialog import ManualLayerDialog, outline_path
@@ -53,9 +53,30 @@ class MixedDialog(ManualLayerDialog):
         bar.addWidget(self.types, 1)
         bar.addWidget(QLabel("Основание от пола, мм"))
         bar.addWidget(self.level)
+        self.copy_level = QPushButton("На уровень…")
+        self.copy_level.setToolTip("Скопировать выделение или весь слой. Отключите повтор.")
+        self.copy_level.clicked.connect(self.choose_destination)
+        bar.addWidget(self.copy_level)
         self.level.currentIndexChanged.connect(self.change_level)
         self.types.currentIndexChanged.connect(self.choose_type)
         self.update_levels()
+
+    def choose_destination(self):
+        heights = [z for z in self.layer.levels() if z != self.layer.z]
+        labels = [f"{i+1}. {z:g} мм" for i, z in enumerate(heights)]
+        label, ok = QInputDialog.getItem(self, "Копирование", "Основание от пола", labels, 0, False)
+        if ok:
+            self.copy_to(heights[labels.index(label)])
+
+    def copy_to(self, z):
+        source = [self.layer.placements[i] for i in sorted(self.selection)] if self.selection else list(self.layer.placements)
+        self.layer.z = z
+        self.pending = self.selected = None
+        self.remember()
+        start = len(self.layer.placements)
+        self.layer.placements.extend(source)
+        self.selection = set(range(start, start+len(source)))
+        self.refresh_after_edit("Пачки скопированы.")
 
     def limit_repeat(self, checked):
         if not checked:
@@ -63,6 +84,7 @@ class MixedDialog(ManualLayerDialog):
         self.repeat_order.setEnabled(checked)
 
     def update_note(self):
+        self.copy_level.setEnabled(not self.repeat.isChecked() and bool(self.layer.placements))
         if not self.repeat.isChecked():
             text = "Изменится только текущая паллета. Уровни редактируются независимо."
         elif not self.layer.placements:

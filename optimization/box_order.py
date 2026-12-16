@@ -13,6 +13,7 @@ class BoxOrder:
     bundle_height: float
     per_bundle: int
     quantity: int = 0
+    layer_sizes: tuple = ()
 
     @property
     def pallet_count(self):
@@ -20,7 +21,15 @@ class BoxOrder:
 
     def load(self, boxes):
         bundles, partial = divmod(boxes, self.per_bundle)
-        layers, top = divmod(bundles, self.layer_size)
+        if self.layer_sizes:
+            layers, top = 0, bundles
+            for count in self.layer_sizes:
+                if top < count:
+                    break
+                top -= count
+                layers += 1
+        else:
+            layers, top = divmod(bundles, self.layer_size)
         height = self.base + self.bundle_height*layers
         if top:
             height += self.bundle_height
@@ -34,7 +43,8 @@ class BoxOrder:
 
     def for_height(self, height):
         layers = floor((height-self.base + 1e-8)/self.bundle_height)
-        capacity = min(self.template.boxes, layers*self.layer_size*self.per_bundle)
+        bundles = sum(self.layer_sizes[:max(0, layers)]) if self.layer_sizes else layers*self.layer_size
+        capacity = min(self.template.boxes, bundles*self.per_bundle)
         if capacity <= 0:
             return None
         return replace(self, template=self.load(capacity))

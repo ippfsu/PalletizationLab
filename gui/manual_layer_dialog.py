@@ -3,18 +3,18 @@
 from collections import deque
 from dataclasses import replace
 
-from PySide6.QtCore import QRect, QRectF, Qt
+from PySide6.QtCore import QRect, QRectF, Qt, QSignalBlocker
 from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox,
+    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox,
 )
 
 from shapely import STRtree, affinity, box, shortest_line
 
 from geometry.manual_contact import first_contact
 from geometry.manual_validation import collision_zone
-from models.manual_layer import ManualPlacement
+from models.manual_layer import ManualLayer, ManualPlacement
 
 
 def outline_path(shape):
@@ -157,7 +157,7 @@ class LayerView(QGraphicsView):
 class ManualLayerDialog(QDialog):
     def __init__(self, layer, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Ручная укладка DXF — вид сверху")
+        self.setWindowTitle("Ручная укладка — вид сверху")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.resize(820, 650)
         self.layer = layer
@@ -261,7 +261,48 @@ class ManualLayerDialog(QDialog):
         self.actions.accepted.connect(self.accept)
         self.actions.rejected.connect(self.reject)
         layout.addWidget(self.actions)
+        if isinstance(self.layer, ManualLayer):
+            self.single_levels(layout)
         self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
+
+    def single_levels(self, layout):
+        bar = QHBoxLayout()
+        layout.insertLayout(0, bar)
+        self.split_button = QPushButton("Редактировать уровни отдельно")
+        self.split_button.clicked.connect(self.split_levels)
+        self.single_level = QComboBox()
+        self.single_level.currentIndexChanged.connect(self.change_single_level)
+        self.copy_above = QPushButton("Копировать выше")
+        self.copy_above.setToolTip("Копировать выделение или весь слой на следующий уровень")
+        self.copy_above.clicked.connect(self.copy_up)
+        for widget in (self.split_button, self.single_level, self.copy_above):
+            bar.addWidget(widget)
+
+    def split_levels(self):
+        layer = self.layer
+        layer.groups = [list(layer.placements) for _ in range(max(1, layer.layers))]
+        layer.independent = True
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.refresh_after_edit("Уровни редактируются независимо.")
+
+    def change_single_level(self, index):
+        if index < 0:
+            return
+        self.layer.z = index
+        self.pending = self.selected = None
+        self.refresh_after_edit("Серым показан предыдущий уровень.")
+
+    def copy_up(self):
+        layer = self.layer
+        source = [layer.placements[i] for i in sorted(self.selection)] if self.selection else list(layer.placements)
+        layer.z += 1
+        self.selected = self.pending = None
+        self.remember()
+        start = len(layer.placements)
+        layer.placements.extend(source)
+        self.selection = set(range(start, len(layer.placements)))
+        self.refresh_after_edit("Пачки скопированы на следующий уровень.")
 
     @property
     def selected(self):
@@ -344,13 +385,13 @@ class ManualLayerDialog(QDialog):
                                     self.layer.can_flip(self.layer.placements[self.selected]))
         for button in (self.reverse_button, self.rotate_button, self.duplicate_button, self.remove_button, self.block_button):
             button.setEnabled(bool(self.selection))
-        self.info.setText(f"Пачек на слое: {self.layer.bundles_per_layer}  ·  Слоёв: {self.layer.layers}  ·  Выбрано: {len(self.selection)}")
+        self.info.setText(f"Пачек на слое: {len(self.layer.placements)}  ·  Слоёв: {self.layer.layers}  ·  Выбрано: {len(self.selection)}")
         if self.selection:
             x, y, right, top = self.selection_bounds()
             self.info.setText(self.info.text() + f"  ·  {right-x:.3f} × {top-y:.3f} мм")
 
     def zone(self, piece, shape):
-        return collision_zone(shape)
+        return collision_zone(shape, self.layer.bundle.mode == "dxf_bounds")
 
     def obstacles(self, piece, excluded, region=None):
         indices = range(len(self.zones)) if region is None else self.spatial_index.query(region)
@@ -369,7 +410,10 @@ class ManualLayerDialog(QDialog):
             self.status.setText("Дальнейшее перемещение невозможно.")
 
     def draw_context(self, scene):
-        pass
+        if self.layer.z:
+            for piece in self.layer.groups[self.layer.z-1]:
+                scene.addPath(outline_path(self.layer.profile(piece)), QPen(QColor("#858d95")),
+                              QBrush(QColor("#cdd2d7")))
 
     def fill_color(self, placement, selected):
         return "#82b9ea" if selected else "#d2e3f2"
@@ -599,9 +643,27 @@ class ManualLayerDialog(QDialog):
 
     def update_validation(self):
         report = self.layer.validate()
-        self.invalid = {i for _, i in report.invalid}
+        layer = self.layer
+        z = round(layer.base_height_mm + layer.z*layer.bundle_height_mm, 9)
+        self.invalid = {i for level, i in report.invalid if level == z}
+        self.split_button.setVisible(not layer.independent)
+        self.single_level.setVisible(layer.independent)
+        self.copy_above.setVisible(layer.independent)
+        if layer.independent:
+            if len(layer.groups) < layer.fitting_layers and layer.groups[-1]:
+                layer.groups.append([])
+            with QSignalBlocker(self.single_level):
+                self.single_level.clear()
+                for i, group in enumerate(layer.groups):
+                    height = layer.base_height_mm + i*layer.bundle_height_mm
+                    self.single_level.addItem(f"Уровень {i+1} · {height:g} мм · {len(group)} пач.")
+                self.single_level.setCurrentIndex(layer.z)
+            self.copy_above.setEnabled(bool(layer.placements) and layer.z+1 < len(layer.groups))
         self.apply_button.setEnabled(not report.errors)
-        self.status.setText(report.message() or self.edit_message)
+        text = report.message() or self.edit_message
+        if report.minimum:
+            text += f"  Минимальная межслойная опора {report.minimum[0]:.2f}%."
+        self.status.setText(text)
         self.redraw()
 
     def accept(self):

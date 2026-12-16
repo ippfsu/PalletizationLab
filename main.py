@@ -6,6 +6,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
+from shapely import box
 from PySide6.QtCore import QStandardPaths, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -63,7 +64,8 @@ class MainWindow(QMainWindow):
         self.pallet_page.preview_dxf_button.clicked.connect(self.preview_dxf)
         self.pallet_page.add_to_mixed.clicked.connect(lambda: self.mixed_page.add(from_pallet=True))
         self.pallet_page.calculate_button.clicked.connect(self.calculate_pallet)
-        self.pallet_page.manual_button.clicked.connect(self.edit_manual_layer)
+        self.pallet_page.manual_button.clicked.connect(lambda: self.edit_manual_layer())
+        self.pallet_page.edit_variant.clicked.connect(lambda: self.edit_manual_layer(from_variant=True))
         self.truck_page.calculate.clicked.connect(self.calculate_truck)
         self.truck_page.export.clicked.connect(self.export_truck)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
@@ -96,6 +98,7 @@ class MainWindow(QMainWindow):
         # Keep the last drawing visible when a replacement calculation is cancelled.
         self.box_template = None
         self.pallet_page.variant_selector.setEnabled(False)
+        self.pallet_page.edit_variant.setEnabled(False)
         self.pallet_page.order_selector.hide()
         self.pallet_page.order_summary.setText("Параметры изменены. Пересчитайте паллету.")
         if not self.truck_page.mixed_source:
@@ -322,6 +325,7 @@ class MainWindow(QMainWindow):
         else:
             selector.addItem("Варианты укладки появятся после расчёта")
         selector.setEnabled(bool(self.pallet_variants))
+        self.pallet_page.edit_variant.setEnabled(bool(self.pallet_variants))
         selector.blockSignals(previous)
 
     def restore_pallet_results(self):
@@ -352,18 +356,29 @@ class MainWindow(QMainWindow):
         self.select_pallet_variant(selected)
 
     def manual_layer(self):
+        bundle = self.project.bundle
         geometry = self.pallet_page.dxf_geometry
+        if bundle.mode == "rectangular":
+            geometry = box(0, 0, bundle.box_length_mm, bundle.box_width_mm)
         if geometry is None:
             raise ValueError("Сначала импортируйте DXF и выберите внешний контур.")
-        return ManualLayer(geometry, self.project.pallet, self.project.bundle, self.project.manual_layer)
+        layer = ManualLayer(geometry, self.project.pallet, bundle, self.project.manual_layer,
+                            levels=self.project.manual_levels, optimization=self.project.optimization)
+        layer.rectangular = bundle.mode == "rectangular"
+        return layer
 
-    def edit_manual_layer(self):
+    def edit_manual_layer(self, from_variant=False):
         self._collect_from_widgets()
         try:
             layer = self.manual_layer()
         except ValueError as exc:
-            QMessageBox.warning(self, "Ручная укладка DXF", str(exc))
+            QMessageBox.warning(self, "Ручная укладка", str(exc))
             return
+        if from_variant:
+            index = self.pallet_page.variant_selector.currentIndex()
+            if self.box_template is None or not 0 <= index < len(self.pallet_variants):
+                return
+            layer.import_variant(self.pallet_variants[index])
         dialog = ManualLayerDialog(layer, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.show_manual_layer(layer)
@@ -373,10 +388,11 @@ class MainWindow(QMainWindow):
             scene = prepare_pallet_scene(layer, geometry=layer.geometry, manual=True, control=control)
             return scene, layer.summary(), layer.warnings()
 
+        layer.z = 0
         if not layer.placements:
             self.apply_manual_scene(layer, None, None, "")
             return
-        self.start_calculation("Ручная укладка DXF", None,
+        self.start_calculation("Ручная укладка", None,
                                lambda _result, _reason, prepared: self.apply_manual_scene(layer, *prepared),
                                prepare=prepare)
 
@@ -387,10 +403,9 @@ class MainWindow(QMainWindow):
             self.pallet_page.viewport.show_pallet_scene(scene)
             self.pallet_variants = []
             self.populate_variants()
-        self.project.bundle.mode = "dxf_bounds"
-        self.pallet_page.bundle_mode.setCurrentIndex(1)
-        self.project.manual_layer = layer.placements
-        self.project.manual_active = True
+        self.project.manual_levels = layer.layer_placements
+        self.project.manual_layer = layer.groups[0]
+        self.project.manual_active = bool(layer.groups[0])
         self.project.results.pop("rectangular_variants", None)
         self.project.results.pop("single_v1", None)
         if scene is None:
@@ -415,7 +430,7 @@ class MainWindow(QMainWindow):
             layer.base_height_mm + layer.layers * layer.bundle_height_mm,
             layer.total_bundles * layer.boxes_per_bundle,
         ))
-        self.statusBar().showMessage(warnings or "Ручная схема DXF применена.")
+        self.statusBar().showMessage(warnings or "Ручная схема применена.")
 
     @staticmethod
     def format_overhang(maximum, left, right, front, back):
@@ -630,7 +645,8 @@ class MainWindow(QMainWindow):
         self.project.bundle.dxf_source = self.dxf_path
         self.project.results["single_v1"] = single_key(self.project)
         self.box_template = BoxOrder(pallet, variant.base_height_mm, variant.bundles_per_layer,
-                                     variant.bundle_height_mm, variant.boxes_per_bundle)
+                                     variant.bundle_height_mm, variant.boxes_per_bundle,
+                                     layer_sizes=getattr(variant, "layer_sizes", ()))
         self.box_scene = self.pallet_page.viewport.full_scene
         table = self.pallet_page.results_table
         self.template_stats = [table.item(i, 1).text() if not table.isRowHidden(i) else "—"
@@ -675,13 +691,14 @@ class MainWindow(QMainWindow):
         if self.box_template is None or not boxes:
             return
         plan = self.box_plan
-        scene = trim_scene(self.box_scene, boxes, plan.per_bundle)
+        scene = trim_scene(self.box_scene, boxes, plan.per_bundle, plan.layer_sizes)
         if page.viewport.full_scene is not scene:
             page.viewport.show_pallet_scene(scene)
         values = [min(scene.bundles_per_layer, scene.bundle_count), scene.layers,
                   scene.bundle_count, boxes, f"{plan.load(boxes).height_mm:g} мм"]
         # Coverage and support of the full template do not describe an incomplete layer.
-        if scene.bundle_count % plan.layer_size:
+        if (scene.bundle_count != self.box_scene.bundle_count if plan.layer_sizes
+                else scene.bundle_count % plan.layer_size):
             values.extend(["—"] * len(self.template_stats))
         else:
             values.extend(self.template_stats)

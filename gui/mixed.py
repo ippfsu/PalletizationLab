@@ -311,6 +311,7 @@ class MixedPage(QWidget):
             reserved = Counter(pos.item for n, pallet in enumerate(pallets, 1)
                                if n != number for pos in pallet)
             dialog = MixedDialog(project, pallets[number-1], self, reserved=reserved)
+            dialog.setWindowTitle(f"Ручная раскладка · паллета № {number}")
             defaults = self.window.row_defaults
             dialog.repeat.setChecked(defaults["repeat_current"])
             dialog.repeat_order.setChecked(defaults["repeat_current"] and defaults["repeat"])

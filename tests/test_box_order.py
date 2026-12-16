@@ -58,3 +58,20 @@ def test_partial_dxf_above_complete_layer():
     assert full.bundle_count == 6 and last.bundle_count == 3 and last.layers == 2
     partial, = [b for b in last.batches if b.origins[0, 2] == 30]
     assert max(pt[2] for pt in partial.mesh[0]) == 6
+
+
+def test_different_level_sizes_and_partial_top():
+    from shapely import box
+    from models.manual_layer import ManualLayer, ManualPlacement
+    from visualization.box_order import trim_scene
+    from visualization.pallet_scene import prepare_pallet_scene
+    project = Project()
+    levels = [[ManualPlacement(100*i, 0) for i in range(count)] for count in (3, 2, 1)]
+    layer = ManualLayer(box(0, 0, 100, 100), project.pallet, project.bundle, levels[0], levels=levels)
+    full = prepare_pallet_scene(layer, geometry=layer.geometry, manual=True, control=SearchControl())
+    order = BoxOrder(LoadedPallet(1200, 800, 744, 120), 144, 3, 200, 20, layer_sizes=layer.layer_sizes)
+    assert order.for_height(544).template.boxes == 100
+    assert order.load(103).height_mm == 574
+    last = trim_scene(full, 103, 20, order.layer_sizes)
+    assert last.bundle_count == 6 and last.layers == 3
+    assert max(pt[2] for pt in last.batches[-1].mesh[0]) == 30

@@ -160,3 +160,31 @@ def test_frame_group_turn_copy_and_repeat():
     QTest.keyClick(view, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
     assert len(dialog.selection) == 5
     dialog.close()
+
+
+def test_copy_levels_keeps_source_and_restores_target():
+    from gui.mixed_manual import MixedDialog
+    from models.mixed_manual import Piece
+    from models.project import Project
+    from tests.test_mixed import item
+    app = QApplication.instance() or QApplication([])
+    mixed = MixedDialog(Project(order=[item(10, 10, 100, 2)]), [])
+    mixed.repeat.setChecked(False)
+    mixed.apply_placement(Piece(0, 0), None)
+    mixed.copy_to(mixed.layer.z + 100)
+    assert len(mixed.layer.positions()) == 2 and mixed.apply_button.isEnabled()
+    mixed.undo_button.click()
+    assert len(mixed.layer.positions()) == 1
+    mixed.close()
+    model = layer(box(0, 0, 10, 10), [ManualPlacement(0, 0)])
+    single = ManualLayerDialog(model)
+    single.split_button.click()
+    assert model.layer_sizes == (1, 1, 1)
+    single.single_level.setCurrentIndex(2)
+    single.select_all()
+    single.remove()
+    assert model.layer_sizes == (1, 1)
+    single.single_level.setCurrentIndex(1)
+    single.copy_above.click()
+    assert model.layer_sizes == (1, 1, 1)
+    single.close()

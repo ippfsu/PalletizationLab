@@ -4,7 +4,7 @@ from dataclasses import replace
 from visualization.pallet_scene import BundleInstances
 
 
-def trim_scene(scene, boxes, per_bundle):
+def trim_scene(scene, boxes, per_bundle, layer_sizes=()):
     if boxes == scene.bundle_count * per_bundle:
         return scene
     if not 0 < boxes <= scene.bundle_count * per_bundle:
@@ -13,9 +13,16 @@ def trim_scene(scene, boxes, per_bundle):
     # Origin arrays are ordered by elevation inside each orientation batch.
     # Consume lower levels first, so a partial bundle is always on top.
     n = complete + bool(remainder)
-    layers = (n + scene.bundles_per_layer - 1) // scene.bundles_per_layer
+    if layer_sizes:
+        left = complete
+        for layers, count in enumerate(layer_sizes, 1):
+            if left + bool(remainder) <= count:
+                break
+            left -= count
+    else:
+        layers = (n + scene.bundles_per_layer - 1) // scene.bundles_per_layer
+        left = complete - (layers - 1)*scene.bundles_per_layer
     top = scene.pallet_size[2] + (layers - 1) * scene.bundle_height_mm
-    left = complete - (layers - 1)*scene.bundles_per_layer
     batches = []
     for batch in scene.batches:
         z = batch.origins[:, 2]

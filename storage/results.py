@@ -45,6 +45,8 @@ def single_key(project):
         for piece in layout:
             if not piece["half_turned"] and not piece["flipped"]:
                 del piece["half_turned"], piece["flipped"]
+        if project.manual_levels:
+            layout = [layout, [[asdict(p) for p in level] for level in project.manual_levels]]
     else:
         layout = [results.get(k) for k in ("rectangular_variants", "selected_pallet_variant", "pallet_variant_mode")]
     return digest(inputs(project), project.manual_active, layout)

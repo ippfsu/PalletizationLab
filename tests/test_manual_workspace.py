@@ -53,6 +53,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     candidate = import_dxf(source).candidates[0]
     window.dxf_path = str(source)
     page.set_dxf_geometry(str(source), candidate)
+    page.bundle_mode.setCurrentIndex(1)
     window._collect_from_widgets()
     layer = window.manual_layer()
     dialog = ManualLayerDialog(layer, window)
@@ -574,4 +575,49 @@ def test_repeat_current_reserves_other_pallets_and_keeps_number(monkeypatch, tmp
         window.open_project()
     wait_for_calculation(window)
     assert page.pallets == expected and page.shown == 2
+    window.close()
+
+
+def test_rectangular_variant_levels_save_reopen(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.pallet_page
+    page.bundle_mode.setCurrentIndex(0)
+    page.max_height.setValue(544)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    variant = window.pallet_variants[0]
+    dx, dy = variant.display_offset()
+    assert page.edit_variant.isEnabled() and variant.layers == 2
+
+    def change(dialog):
+        p = (variant.layer_placements or [variant.placements])[0][0]
+        first = dialog.layer.placements[0]
+        assert (first.x_mm, first.y_mm) == (p.x_mm+dx, p.y_mm+dy)
+        dialog.single_level.setCurrentIndex(1)
+        dialog.selected = 0
+        dialog.remove()
+        assert dialog.apply_button.isEnabled()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ManualLayerDialog, "exec", change)
+    page.edit_variant.click()
+    wait_for_calculation(window)
+    n = variant.bundles_per_layer
+    assert window.box_template.layer_sizes == (n, n-1)
+    assert window.box_scene.bundle_count == 2*n-1
+    assert window.box_template.for_height(344).template.boxes == n*20
+    output = tmp_path / "manual" / "project.json"
+    window._save_to(output)
+    reopened = MainWindow()
+    with patch("main.ensure_projects_root", return_value=tmp_path), patch(
+        "main.QFileDialog.getOpenFileName", return_value=(str(output), "")
+    ):
+        reopened.open_project()
+    wait_for_calculation(reopened)
+    assert reopened.project.manual_active
+    assert reopened.box_template.layer_sizes == (n, n-1)
+    assert reopened.box_scene.bundle_count == 2*n-1
+    reopened.close()
     window.close()
