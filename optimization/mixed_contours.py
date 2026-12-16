@@ -1,5 +1,6 @@
 """Bounded mixed contour searches using repeated columns or independent levels."""
 from dataclasses import dataclass, replace
+from functools import cached_property
 from math import ceil, floor
 
 from shapely import Polygon, affinity, box, union_all
@@ -18,6 +19,23 @@ class Column:
     zone: Polygon
     count: int
     material: Polygon
+
+    @cached_property
+    def bounds(self):
+        return self.zone.bounds
+
+
+def _overlaps(zone, columns):
+    # Edge and point contacts have zero area. Use actual translated bounds
+    # without rounding, then retain the exact test for concave profiles.
+    left, bottom, right, top = zone.bounds
+    for col in columns:
+        a, b, c, d = col.bounds
+        if right <= a or top <= b or left >= c or bottom >= d:
+            continue
+        if zone.intersection(col.zone).area > 1e-8:
+            return True
+    return False
 
 
 def _vertices(zone):
@@ -60,7 +78,7 @@ def _contacts(zone, columns, width, depth):
     points = {(0., 0.), (xmax, 0.), (0., ymax), (xmax, ymax)}
     vertices = _vertices(zone)
     for col in columns:
-        a, b, c, d = col.zone.bounds
+        a, b, c, d = col.bounds
         points.update(((c, b), (a, d), (a-w, b), (a, b-h), (c, 0.), (0., d)))
         for x, y in _vertices(col.zone):
             for u, v in vertices:
@@ -95,6 +113,16 @@ class _Search:
         self.groups = list(requirements(project).values())
         self.groups.extend({i: 1} for i, row in enumerate(project.order) if not row.kit)
         self.checks = 0
+        self._zones = {}
+
+    def _translated(self, option, x, y):
+        # Each original pose identifies one immutable zone within this search.
+        key = option.pose, x, y
+        if key not in self._zones:
+            if len(self._zones) >= 512:
+                self._zones.clear()
+            self._zones[key] = affinity.translate(option.zone, x, y)
+        return self._zones[key]
 
     def place(self, i, columns, seed):
         if len(columns) >= 96:
@@ -113,9 +141,8 @@ class _Search:
                 if self.checks > 4000:
                     raise _BudgetReached
                 self.control.checkpoint()
-                zone = affinity.translate(option.zone, x, y)
-                if all(not zone.intersects(c.zone) or zone.intersection(c.zone).area <= 1e-8
-                       for c in columns):
+                zone = self._translated(option, x, y)
+                if not _overlaps(zone, columns):
                     return replace(option, pose=replace(option.pose, x=x, y=y), zone=zone)
         return None
 
@@ -173,9 +200,8 @@ class _Search:
                     if self.checks > 4000:
                         raise _BudgetReached
                     self.control.checkpoint()
-                    zone = affinity.translate(option.zone, x, y)
-                    if any(zone.intersects(c.zone) and zone.intersection(c.zone).area > 1e-8
-                           for c in obstacles):
+                    zone = self._translated(option, x, y)
+                    if _overlaps(zone, obstacles):
                         continue
                     material = affinity.translate(option.material, x, y)
                     ratio = 1. if support is None else material.intersection(support).area/material.area

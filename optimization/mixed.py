@@ -115,7 +115,14 @@ def pack(project, *, control, template=()):
             from optimization.balance import Balance
             balance = Balance(subset, control)
             try:
+                previous = None
                 for n, pallet in enumerate(result):
+                    control.checkpoint()
+                    # Reuse only consecutive identical inputs in this group.
+                    if pallet == previous:
+                        result[n] = result[n-1].copy()
+                        continue
+                    previous = pallet
                     improved = balance.improve(pallet)
                     if vertical:
                         improved = balance.spread_vertical(improved)
