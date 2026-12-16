@@ -247,15 +247,15 @@ class _Search:
         return -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
 
 
-def _pair_grid(search):
+def _pair_grid(search, first=0, second=1):
     """Find a compact repeating pair by aligning vertices of two exclusion zones."""
     best = None
     most = 0
     footprint = float("inf")
     checks = 0
-    for a in search.poses[0]:
+    for a in search.poses[first]:
         _, _, ax, ay = a.zone.bounds
-        for b in search.poses[1]:
+        for b in search.poses[second]:
             search.control.checkpoint()
             _, _, bx, by = b.zone.bounds
             area = a.zone.area + b.zone.area
@@ -292,14 +292,7 @@ def _pair_grid(search):
     return best
 
 
-def _edge_slots(search, grid):
-    """Try both assignments of the free corner. Never share space between strips."""
-    nx, ny, w, h, poses = grid
-    width, depth = nx*w, ny*h
-    right, top = search.width-width, search.depth-depth
-    if max(right, top) < 1e-8:
-        return
-
+def _turn_pair(search, poses, h):
     # Rotate the entire pair about its cell, preserving physical flips.
     turned = []
     for pose in poses:
@@ -308,6 +301,115 @@ def _edge_slots(search, grid):
         angle = (int(pose.rotated) + 2*int(pose.half_turned) + 1) % 4
         turned.append(replace(pose, x=h-pose.y-height, y=pose.x,
                               rotated=bool(angle % 2), half_turned=angle >= 2))
+    return turned
+
+
+def _multi_pairs(search):
+    """Try compatible pairs alone and together, keeping the search bounded."""
+    from itertools import combinations
+
+    project = search.project
+    rows = project.order
+    if len(rows) < 3:
+        return
+    # Prefer frequently repeated items with large open cutouts.
+    def priority(i):
+        zone = search.poses[i][0].zone
+        copies = search.capacity[i] if project.auto_quantity else rows[i].quantity
+        return (zone.envelope.area-zone.area)*copies, zone.area*copies
+
+    priorities = [priority(i) for i in range(len(rows))]
+    selected = sorted(range(len(rows)), key=priorities.__getitem__, reverse=True)[:12]
+    options = []
+    for i, j in combinations(selected, 2):
+        a, b = rows[i], rows[j]
+        if (search.heights[i] != search.heights[j] or a.kit != b.kit
+                or (a.kit and ((a.per_kit or 1) != (b.per_kit or 1) or a.quantity != b.quantity))):
+            continue
+        if priorities[i][0] <= 1e-8 and priorities[j][0] <= 1e-8:
+            continue
+        options.append((i, j))
+    ranked = []
+    for i, j in options[:12]:
+        grid = _pair_grid(search, i, j)
+        if grid is None:
+            continue
+        _, _, w, h, _ = grid
+        if w*h >= sum(search.poses[k][0].zone.envelope.area for k in (i, j))-1e-8:
+            continue
+        occupied = sum(search.poses[k][0].zone.area for k in (i, j))
+        ranked.append((1-occupied/(w*h), i, j, grid))
+    ranked.sort()
+    # Try each pairing as a starting point. Prefer additional pairs with little
+    # wasted area, but compare complete orders rather than individual footprints.
+    seen = set()
+    for seed in ranked:
+        used = set()
+        chosen = []
+        for _, i, j, grid in [seed, *ranked]:
+            if i not in used and j not in used:
+                chosen.append(grid)
+                used.update((i, j))
+        key = frozenset(tuple(p.item for p in grid[-1]) for grid in chosen)
+        if len(chosen) > 1 and key not in seen:
+            seen.add(key)
+            yield _pack_blocks(search, chosen)
+    for _, _, _, grid in ranked:
+        yield _pack_blocks(search, [grid])
+
+
+def _pack_blocks(search, grids):
+    """Pack temporary rectangles, then restore original item IDs and orientations."""
+    project = search.project
+    rows = project.order
+    remaining = [row.quantity for row in rows]
+    blocks, layouts, deck_only = [], [], []
+    for _, _, w, h, poses in grids:
+        i, j = (pose.item for pose in poses)
+        count = min(remaining[i], remaining[j])
+        for k in (i, j):
+            remaining[k] = 0 if project.auto_quantity else remaining[k]-count
+        if any(rows[k].bundle.mode == "polygonal" for k in (i, j)):
+            deck_only.append(len(blocks))
+        bundle = replace(rows[i].bundle, mode="rectangular", dxf_source=None, box_length_mm=w, box_width_mm=h)
+        blocks.append(replace(rows[i], bundle=bundle, quantity=count, box_quantity=0))
+        layouts.append((poses, _turn_pair(search, poses, h)))
+
+    singles = [i for i, qty in enumerate(remaining) if qty]
+    blocks.extend(replace(rows[i], quantity=remaining[i]) for i in singles)
+    packed, left = _pack_group(replace(project, order=blocks), control=search.control,
+                               template=(), extra_deck_only=deck_only)
+    search.control.checkpoint()
+    rest = [0]*len(rows)
+    for (poses, _), qty in zip(layouts, left):
+        for pose in poses:
+            rest[pose.item] += qty
+    for i, qty in zip(singles, left[len(layouts):]):
+        rest[i] += qty
+    pallets = []
+    for pallet in packed:
+        expanded = []
+        for n, pos in enumerate(pallet):
+            if n % 256 == 0:
+                search.control.checkpoint()
+            if pos.item < len(layouts):
+                for piece in layouts[pos.item][pos.rotated]:
+                    expanded.append(replace(piece, x=pos.x+piece.x, y=pos.y+piece.y, z=pos.z))
+            else:
+                expanded.append(replace(pos, item=singles[pos.item-len(layouts)]))
+        pallets.append(expanded)
+    return pallets, [row.quantity for row in rows] if project.auto_quantity else rest
+
+
+def _edge_slots(search, grid):
+    """Try both assignments of the free corner. Never share space between strips."""
+    nx, ny, w, h, poses = grid
+    width, depth = nx*w, ny*h
+    right, top = search.width-width, search.depth-depth
+    if max(right, top) < 1e-8:
+        return
+
+    turned = _turn_pair(search, poses, h)
     patterns = [(h, w, turned)]
     if not search.project.order[0].kit:
         for options in search.poses:
@@ -488,6 +590,17 @@ def _dense_layers(search, index):
     return pallets, rest
 
 
+def _minimum_height_reached(search, pallets, rest):
+    """For equal heights, one fewer level must hold all occupied zones to improve."""
+    if search.project.auto_quantity or len(pallets) != 1 or any(rest) or len(set(search.heights)) != 1:
+        return False
+    top = max(p.z for p in pallets[0])
+    lower_levels = round((top-search.project.pallet.base_height_mm) / search.heights[0])
+    area = sum(row.quantity*poses[0].zone.area
+               for row, poses in zip(search.project.order, search.poses))
+    return area > lower_levels*search.width*search.depth + 1e-7
+
+
 def compare_contours(project, pallets, rest, control):
     """Keep the original feasible plan when the bounded alternative cannot improve it."""
     if control.stop_reason:
@@ -498,19 +611,28 @@ def compare_contours(project, pallets, rest, control):
         # Both contour strategies guarantee the support threshold by construction.
         # Audit the original envelope plan lazily, only for a tie.
         baseline = True
+        for candidate in _multi_pairs(search):
+            score = search.score(*candidate)
+            if score <= best:
+                continue
+            # A bounding rectangle can hide a void under the next level.
+            from optimization.mixed_support import MaterialSupport
+            audit = MaterialSupport(project, control)
+            minimum = project.optimization.minimum_support_percent
+            if any(contact and contact[0]*100 + 1e-7 < minimum
+                   for contact in (audit.minimum(p) for p in candidate[0])):
+                continue
+            pallets, rest = candidate
+            best, baseline = score, False
+            if _minimum_height_reached(search, pallets, rest):
+                return pallets, rest
         paired = _paired_layers(search)
         if paired and search.score(*paired) > best:
             pallets, rest = paired
             best = search.score(*paired)
             baseline = False
-            if len(pallets) == 1 and not project.auto_quantity and search.heights[0] == search.heights[1]:
-                # With equal heights all bases lie on discrete levels. If one fewer
-                # level cannot hold the total material area, the height is optimal.
-                levels = 1 + round((pallets[0][-1].z-project.pallet.base_height_mm) / search.heights[0])
-                area = sum(row.quantity*poses[0].zone.area
-                           for row, poses in zip(project.order, search.poses))
-                if area > (levels-1)*search.width*search.depth + 1e-7:
-                    return pallets, rest
+            if _minimum_height_reached(search, pallets, rest):
+                return pallets, rest
         if not any(row.kit for row in project.order) and (not project.auto_quantity or len(project.order) == 1):
             for i, row in enumerate(project.order):
                 if (row.bundle.mode not in ("polygonal", "polygonal_stack")

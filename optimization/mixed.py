@@ -114,7 +114,7 @@ def pack(project, *, control, template=()):
     return pallets, remaining
 
 
-def _pack_group(project, *, control, template, available=None):
+def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
     p = project.pallet
     dimensions = [p.length_mm, p.width_mm, p.base_height_mm,
                   p.max_total_height_mm, p.max_overhang_mm]
@@ -143,6 +143,7 @@ def _pack_group(project, *, control, template, available=None):
             choices.append((i, b, a, h, True))
 
     deck_only = {i for i, row in enumerate(project.order) if row.bundle.mode == "polygonal"}
+    deck_only.update(extra_deck_only)
     groups = requirements(project)
     if groups or template:
         return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,

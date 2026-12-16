@@ -211,3 +211,57 @@ def test_free_edge_accepts_rotated_pairs_or_single_positions(tmp_path, length, w
             assert Counter(piece.item for piece in pieces) == {0: 61, 1: 61}
     if kit:
         assert MaterialSupport(project, SearchControl()).minimum(pallet)[0] == pytest.approx(1)
+
+
+def assert_full_mixed_deck(project, pallets):
+    assert len(pallets) == 1
+    layer = MixedLayer(project, pallets[0])
+    assert len(layer.groups) == 2
+    for pieces in layer.groups.values():
+        shapes = [layer.profile(piece) for piece in pieces]
+        assert sum(shape.area for shape in shapes) == pytest.approx(layer.pallet.area)
+        assert union_all(shapes).equals(layer.pallet)
+    assert MaterialSupport(project, SearchControl()).minimum(pallets[0])[0] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+def test_three_profiles_fill_one_pallet_with_kit(tmp_path, transpose):
+    project = complementary_order(tmp_path, 112)
+    project.order[0].kit = project.order[1].kit = 1
+    project.order.append(profile(tmp_path/'third', [(0, 0), (100, 0), (100, 150), (0, 150)], 16))
+    if transpose:
+        project.pallet.length_mm, project.pallet.width_mm = 800, 1200
+        project.order.reverse()
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0, 0]
+    assert_full_mixed_deck(project, pallets)
+    assert Counter(pos.item for pos in pallets[0]) == {i: row.quantity for i, row in enumerate(project.order)}
+
+
+def test_four_distinct_notches_choose_two_compatible_pairs(tmp_path):
+    project = complementary_order(tmp_path, 64)
+    project.order += [
+        profile(tmp_path/'third', [(0, 0), (100, 0), (100, 30), (50, 30), (50, 100), (0, 100)], 64),
+        profile(tmp_path/'fourth', [(0, 0), (50, 0), (50, 30), (100, 30), (100, 100), (0, 100)], 64)]
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0]*4
+    assert_full_mixed_deck(project, pallets)
+    assert Counter(pos.item for pos in pallets[0]) == {i: 64 for i in range(4)}
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_mixed_pair_keeps_surplus_ids_and_deck_restriction(tmp_path, auto):
+    from optimization.mixed_contours import _Search, _multi_pairs
+
+    project = complementary_order(tmp_path, 67)
+    project.order[0].bundle.mode = "polygonal"
+    project.order[1].quantity = 64
+    project.order.append(item(50, 50, 50, 2))
+    project.auto_quantity = auto
+    pallets, rest = next(_multi_pairs(_Search(project, SearchControl())))
+    assert all(pos.z == 144 for pallet in pallets for pos in pallet if pos.item == 0)
+    if auto:
+        assert len(pallets) == 1 and rest == [67, 64, 2]
+    else:
+        assert rest == [0, 0, 0]
+        assert Counter(pos.item for pallet in pallets for pos in pallet) == {0: 67, 1: 64, 2: 2}
