@@ -405,3 +405,64 @@ def test_mixed_ranges_preserve_individual_pallets_and_short_bundle(app):
         "Паллета 1–3", "Паллета 4", "Паллета 5–8", "Паллета 9"]
     assert page.shown == 4 and page.ranges.currentIndex() == 1
     window.close()
+
+
+def test_layer_controls_tooltips_defaults_and_project(app):
+    from PySide6.QtCore import Qt
+    from models.project import Project
+
+    dialog = defaults.DefaultsDialog(defaults.factory())
+    modes = dialog.fields["optimization.layer_mode"]
+    loss = dialog.fields["optimization.allow_capacity_loss"]
+    assert modes.currentData() == "auto" and not loss.isChecked()
+    modes.setCurrentIndex(1)
+    loss.setChecked(True)
+    dialog.accept()
+    window = MainWindow()
+    single, mixed = window.pallet_page, window.mixed_page
+    for combo in (modes, single.layer_mode, mixed.layer_mode):
+        assert combo.currentData() == "bond"
+        tips = [combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(3)]
+        assert all(tips) and len(set(tips)) == 3 and combo.toolTip() == tips[1]
+    assert single.allow_loss.isChecked() and mixed.allow_loss.isChecked()
+    mixed.layer_mode.setCurrentIndex(2)
+    assert single.layer_mode.currentData() == "vertical"
+    assert not single.alternate.isEnabled() and not mixed.allow_loss.isEnabled()
+    assert "точно над" in mixed.layer_mode.toolTip()
+    single.layer_mode.setCurrentIndex(0)
+    mixed.allow_loss.setChecked(False)
+    assert mixed.layer_mode.currentData() == "auto" and not single.allow_loss.isChecked()
+    saved = Project.from_dict(window._collect_from_widgets().to_dict())
+    assert saved.optimization.layer_mode == "auto" and not saved.optimization.allow_capacity_loss
+    window.close()
+
+
+def test_bonded_project_reopens_with_both_results(app, tmp_path, monkeypatch):
+    window = MainWindow()
+    page = window.pallet_page
+    page.pallet_length.setValue(600)
+    page.pallet_width.setValue(700)
+    page.box_length.setValue(300)
+    page.box_width.setValue(200)
+    page.box_quantity.setValue(360)
+    page.layer_mode.setCurrentIndex(1)
+    page.allow_loss.setChecked(True)
+    page.add_to_mixed.click()
+    page.calculate_button.click()
+    wait_for_calculation(window)
+    assert window.pallet_variants[0].alternating_used
+    window.mixed_page.calculate()
+    wait_for_calculation(window)
+    expected = window.mixed_page.pallets
+    assert expected
+    path = tmp_path/'layers.json'
+    window._save_to(path)
+    window.close()
+    other = MainWindow()
+    monkeypatch.setattr("main.QFileDialog.getOpenFileName", lambda *args: (str(path), ""))
+    other.open_project()
+    wait_for_calculation(other)
+    assert other.pallet_page.layer_mode.currentData() == "bond"
+    assert other.mixed_page.allow_loss.isChecked()
+    assert other.pallet_variants[0].alternating_used and other.mixed_page.pallets == expected
+    other.close()

@@ -84,7 +84,9 @@ class MainWindow(QMainWindow):
             field.valueChanged.connect(self.mark_single_stale)
         for field in (page.box_length, page.box_width, page.boxes_count, page.single_height):
             field.valueChanged.connect(self.mark_single_stale)
-        page.alternate.toggled.connect(self.mark_single_stale)
+        for signal in (page.layer_mode.currentIndexChanged, page.allow_loss.toggled, page.alternate.toggled):
+            signal.connect(self.mark_single_stale)
+            signal.connect(self.mixed_page.reset_result)
         page.bundle_mode.currentIndexChanged.connect(self.mark_single_stale)
         page.objective.currentIndexChanged.connect(self.mark_single_stale)
 
@@ -513,7 +515,7 @@ class MainWindow(QMainWindow):
                 solver = partial(optimizer, geometry=self.pallet_page.dxf_geometry)
             else:
                 mode = "dxf_bounds" if use_dxf_bounds else "rectangular"
-                solver = optimize_rectangular
+                solver = partial(optimize_rectangular, material=self.pallet_page.dxf_geometry if use_dxf_bounds else None)
             calculate = partial(
                 solver,
                 pallet_length_mm=self.project.pallet.length_mm,
@@ -526,6 +528,8 @@ class MainWindow(QMainWindow):
                 boxes_per_bundle=self.project.bundle.boxes_per_bundle,
                 max_overhang_mm=self.project.pallet.max_overhang_mm,
                 objective=self.project.optimization.objective,
+                layer_mode=self.project.optimization.layer_mode,
+                allow_capacity_loss=self.project.optimization.allow_capacity_loss,
                 alternate_layers=self.project.optimization.alternate_layers,
                 minimum_support_percent=self.project.optimization.minimum_support_percent,
             )
@@ -607,6 +611,8 @@ class MainWindow(QMainWindow):
             f"{metrics.overhang_area_mm2 / 1_000_000:.3f} м²",
             f"{variant.minimum_support_percent:.1f} %" + (" (один слой)" if variant.polygonal else " (A/B)" if variant.alternating_used else " (одинаковые слои)"),
         ]
+        if variant.stack_note and variant.pallet_support_percent is None:
+            values.extend(["—", variant.stack_note])
         if variant.pallet_support_percent is not None:
             values[-1] = f"{variant.minimum_support_percent:.2f} % между слоями"
             values.extend([f"{variant.pallet_support_percent:.2f} %", variant.stack_note])

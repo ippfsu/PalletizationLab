@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
 from PySide6.QtCore import Qt
 
 from storage.results import inputs, read_mixed
-from gui.workspace import NoWheelComboBox
+from gui.workspace import LOSS_TIP, NoWheelComboBox, layer_modes
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.project import OrderItem
@@ -34,6 +34,26 @@ class MixedPage(QWidget):
                      "«Макс» — поровну на каждой паллете. Для другой пропорции укажите числа.")
         tip.setWordWrap(True)
         layout.addWidget(tip)
+        settings = QHBoxLayout()
+        layout.addLayout(settings)
+        settings.addWidget(QLabel("Способ формирования слоёв"))
+        self.layer_mode = layer_modes()
+        settings.addWidget(self.layer_mode)
+        self.allow_loss = QCheckBox("Допускать снижение вместимости ради перевязки")
+        self.allow_loss.setToolTip(LOSS_TIP)
+        settings.addWidget(self.allow_loss)
+        settings.addStretch()
+        page = window.pallet_page
+        self.layer_mode.currentIndexChanged.connect(page.layer_mode.setCurrentIndex)
+        page.layer_mode.currentIndexChanged.connect(self.layer_mode.setCurrentIndex)
+        self.allow_loss.toggled.connect(page.allow_loss.setChecked)
+        page.allow_loss.toggled.connect(self.allow_loss.setChecked)
+
+        def sync_mode():
+            self.allow_loss.setEnabled(page.allow_loss.isEnabled())
+
+        page.layer_mode.currentIndexChanged.connect(sync_mode)
+        page.alternate.toggled.connect(sync_mode)
         bar = QHBoxLayout()
         layout.addLayout(bar)
         for label, fn in [("Добавить пачку", self.add), ("Заменить", lambda: self.add(True)),
@@ -342,8 +362,8 @@ class MixedPage(QWidget):
                 else:
                     ranges.append((number_in_order, number_in_order))
                 previous = signature
-                check = local_edit or edited is not None or any(project.order[i].bundle.mode != "rectangular"
-                                                  for i in per_pallet)
+                check = (local_edit or edited is not None or project.optimization.layer_mode == "bond"
+                         or any(project.order[i].bundle.mode != "rectangular" for i in per_pallet))
                 if saved_contacts is not None:
                     contact = saved_contacts[len(contacts)]
                 else:

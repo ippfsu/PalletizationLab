@@ -6,6 +6,7 @@ from math import isfinite
 
 from models.kits import requirements
 from optimization.search_control import SearchStopped
+from optimization.bonding import improve_order, vertical as valid_columns
 
 
 @dataclass(frozen=True)
@@ -103,16 +104,24 @@ def pack(project, *, control, template=()):
         # Multiple DXF positions can still improve support by changing orientation
         # even when every footprint reserves its full bounding rectangle.
         modes = {row.bundle.mode for row in subset.order}
+        vertical = subset.optimization.layer_mode == "vertical"
         if not layer and (modes & {"polygonal", "polygonal_stack"} or
                           (len(ids) > 1 and modes != {"rectangular"})):
             from optimization.mixed_contours import compare_contours
-            result, rest = compare_contours(subset, result, rest, control)
+            trial, left = compare_contours(subset, result, rest, control)
+            if not vertical or all(valid_columns(subset, pallet) for pallet in trial):
+                result, rest = trial, left
         if not layer and not control.stop_reason:
             from optimization.balance import Balance
             balance = Balance(subset, control)
             try:
                 for n, pallet in enumerate(result):
-                    result[n] = balance.improve(pallet)
+                    improved = balance.improve(pallet)
+                    if not vertical or valid_columns(subset, improved):
+                        result[n] = improved
+                opt = subset.optimization
+                if opt.layer_mode == "bond" or (opt.layer_mode == "auto" and opt.alternate_layers):
+                    result, rest = improve_order(subset, result, rest, control)
             except SearchStopped:
                 if control.cancelled:
                     raise
@@ -172,7 +181,8 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
         try:
             while left:
                 current = []
-                placements = _fill(root, base, limit, choices, remaining, auto, strategy, control, deck_only=deck_only)
+                placements = _fill(root, base, limit, choices, remaining, auto, strategy, control,
+                                   deck_only=deck_only, columns=project.optimization.layer_mode == "vertical")
                 for x, y, z, choice in placements:
                     i, a, b, h, rotated = choice
                     if not current:
@@ -304,7 +314,8 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             if not any(pending[c[0]] for c in automatic):
                 return current
             for x, y, z, choice in _fill(root, base, limit, automatic, pending, False,
-                                         strategy, control, priority=needed, surfaces=surfaces, deck_only=deck_only):
+                                         strategy, control, priority=needed, surfaces=surfaces, deck_only=deck_only,
+                                         columns=not template and project.optimization.layer_mode == "vertical"):
                 i, _, _, _, rotated = choice
                 current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
                 pending[i] -= 1
@@ -355,7 +366,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 current = trial(reserved, loose) or current
             if not current:
                 break
-            if not template:
+            if not template and project.optimization.layer_mode != "vertical":
                 current = _center_kit_load(project, current, control)
                 if support:
                     current = support.improve(current)
@@ -396,7 +407,7 @@ def _choose(choices, remaining, auto, length, width, height, strategy, reserved=
     return best
 
 
-def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None, surfaces=None, deck_only=()):
+def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None, surfaces=None, deck_only=(), columns=False):
     tops = {}
     for z, x, y, a, b in surfaces if surfaces is not None else [(base, *root)]:
         if z < limit:
@@ -422,11 +433,17 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
                 continue
             _, a, b, h, _ = choice
             yield x, y, z, choice
+            if columns and choice[0] not in deck_only:
+                top = z+h
+                while top+h <= limit and (auto or remaining[choice[0]]):
+                    control.checkpoint()
+                    yield x, y, top, choice
+                    top += h
             if l > a:
                 heappush(spaces, (x+a, y, l-a, w if vertical else b))
             if w > b:
                 heappush(spaces, (x, y+b, a if vertical else l, w-b))
-            if z+h < limit:
+            if not columns and z+h < limit:
                 if z+h not in tops:
                     heappush(levels, z+h)
                     tops[z+h] = []

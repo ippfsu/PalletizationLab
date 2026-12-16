@@ -71,6 +71,8 @@ class OptimizationSettings:
     time_limit_seconds: int = 60
     random_seed: int = 42
     objective: str = "max_boxes"
+    layer_mode: str = "auto"
+    allow_capacity_loss: bool = False
 
 
 @dataclass

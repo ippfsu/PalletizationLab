@@ -27,10 +27,14 @@ def inputs(project, mixed=False):
 
     settings = asdict(project.optimization)
     settings.pop("time_limit_seconds")
+    # Preserve the input signatures of projects written before layer modes.
+    mode = settings.pop("layer_mode")
+    loss = settings.pop("allow_capacity_loss")
+    extra = () if (mode == "auto" and not loss) else (mode, loss)
     if mixed:
         order = [dict(asdict(row), name="", bundle=bundle_data(row.bundle)) for row in project.order]
-        return digest(asdict(project.pallet), settings["minimum_support_percent"], order, project.auto_quantity)
-    return digest(asdict(project.pallet), settings, bundle_data(project.bundle))
+        return digest(asdict(project.pallet), settings["minimum_support_percent"], order, project.auto_quantity, *extra)
+    return digest(asdict(project.pallet), settings, bundle_data(project.bundle), *extra)
 
 
 def single_key(project):

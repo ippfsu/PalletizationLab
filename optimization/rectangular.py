@@ -378,6 +378,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                          objective: Literal["max_density", "max_boxes"] = "max_boxes",
                          max_variants: int = 3, alternate_layers: bool = True,
                          minimum_support_percent: float = 95.0,
+                         layer_mode="auto", allow_capacity_loss=False, material=None,
                          control: SearchControl | None = None) -> list[RectPackingVariant]:
     """Return distinct deterministic layouts; each edge overhang is bounded in millimetres."""
     vals = [pallet_length_mm, pallet_width_mm, max_total_height_mm,
@@ -442,7 +443,9 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
         pass
 
     variants = [variant for _, variant in sorted(candidates.values(), key=lambda entry: entry[0])]
-    if not control.stop_reason and alternate_layers and layers > 1:
+    alternate_layers = layer_mode == "bond" or (layer_mode == "auto" and alternate_layers)
+    rank_bonds = alternate_layers and (layer_mode == "bond" or allow_capacity_loss or material is not None)
+    if not control.stop_reason and alternate_layers and layers > 1 and not rank_bonds:
         try:
             for index, variant in enumerate(variants):
                 control.progress(65 + index * 35 // len(variants), "Проверка опоры слоёв")
@@ -458,7 +461,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                             _minimum_support_percent(turned, items, checkpoint=checkpoint),
                             _minimum_support_percent(items, turned, checkpoint=checkpoint),
                         )
-                        if turned_support + 1e-7 >= 50.0:
+                        if turned_support + 1e-7 >= max(50., minimum_support_percent):
                             schedule = [turned if layer % 2 else items for layer in range(layers)]
                             support, alternating_used = turned_support, True
                 variant.layer_placements = schedule
@@ -475,6 +478,9 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     else:
         variants.sort(key=lambda v: (-(v.total_bundles - 1.5 * v.overhang_area_mm2 * v.layers / bundle_area),
                                      -v.total_boxes, -v.fill_percent, v.max_overhang_mm, v.complexity))
+    if rank_bonds:
+        from optimization.bonding import rank_layers
+        variants = rank_layers(variants, material, minimum_support_percent, allow_capacity_loss, control)
     variants = variants[:max_variants]
     for i, variant in enumerate(variants, 1):
         variant.name = f"Вариант {i}"

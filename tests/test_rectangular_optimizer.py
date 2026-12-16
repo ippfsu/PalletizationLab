@@ -161,8 +161,12 @@ def test_minimum_support_validation():
         run(minimum_support_percent=101)
 
 
-def test_half_turn_fallback_centers_layer_and_uses_50_percent_support():
-    best = run(pallet_length_mm=400, pallet_width_mm=500,
+def test_half_turn_fallback_centers_layer_and_uses_50_percent_support(monkeypatch):
+    # Isolate the fallback even when a regular pair also meets the lower threshold.
+    from optimization import rectangular
+    monkeypatch.setattr(rectangular, "_make_layer_schedule",
+                        lambda base, others, n, *args, **kw: ([base]*n, 100., False))
+    best = run(minimum_support_percent=50, pallet_length_mm=400, pallet_width_mm=500,
                bundle_length_mm=300, bundle_width_mm=200)[0]
     a, b = best.layer_placements[:2]
     assert best.alternating_used
@@ -256,8 +260,8 @@ def test_expired_deadline_returns_no_unverified_result():
 def test_compact_cycle_round_trip_keeps_half_turn_and_reuses_layers():
     from optimization.rectangular import RectPackingVariant
 
-    best = run(pallet_length_mm=400, pallet_width_mm=500,
-               bundle_length_mm=300, bundle_width_mm=200)[0]
+    best = run(pallet_length_mm=400, pallet_width_mm=300)[0]
+    assert best.layer_placements[1][0].half_turned
     data = best.to_dict(compact=True)
     assert len(data["layer_cycle"]) == 2
     assert "layer_placements" not in data

@@ -47,6 +47,38 @@ def number(value: float, maximum: float = 100000.0) -> QDoubleSpinBox:
     return widget
 
 
+LOSS_TIP = ("Если включено, программа может выбрать меньше пачек на паллете ради лучшей "
+            "перевязки. Для полного заказа может потребоваться больше паллет. "
+            "В режиме вертикальных стопок опция не применяется.")
+
+
+def layer_modes():
+    combo = NoWheelComboBox()
+    modes = [
+        ("Автоматический", "auto",
+         "Программа выбирает схему с учётом вместимости и опоры. "
+         "Для чередования включите «Чередовать слои» на вкладке «Паллетизация»."),
+        ("С перевязкой", "bond",
+         "Предпочтение получают схемы, где верхняя пачка опирается на несколько нижних. "
+         "Если допустимой перевязки нет, сохраняется обычная укладка. "
+         "Снижение вместимости разрешается отдельно."),
+        ("Вертикальные стопки", "vertical",
+         "Каждая пачка стоит точно над пачкой той же позиции заказа с тем же поворотом "
+         "и переворотом. Рядом могут быть стопки разных изделий и разной высоты. "
+         "Число уровней ограничено доступной высотой и заказом."),
+    ]
+    for title, key, tip in modes:
+        combo.addItem(title, key)
+        combo.setItemData(combo.count()-1, tip, Qt.ItemDataRole.ToolTipRole)
+
+    def update_tip(index):
+        combo.setToolTip(combo.itemData(index, Qt.ItemDataRole.ToolTipRole) or "")
+
+    combo.currentIndexChanged.connect(update_tip)
+    update_tip(combo.currentIndex())
+    return combo
+
+
 class PalletWorkspace(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -130,7 +162,14 @@ class PalletWorkspace(QWidget):
         self.objective = NoWheelComboBox()
         self.objective.addItem("Максимум коробок", "max_boxes")
         self.objective.addItem("Максимальная плотность", "max_density")
+        self.layer_mode = layer_modes()
+        self.allow_loss = QCheckBox("Допускать снижение вместимости ради перевязки")
+        self.allow_loss.setToolTip(LOSS_TIP)
+        opt_form.addRow("Способ формирования слоёв", self.layer_mode)
         opt_form.addRow(self.alternate)
+        opt_form.addRow(self.allow_loss)
+        self.layer_mode.currentIndexChanged.connect(self._update_mode)
+        self.alternate.toggled.connect(self._update_mode)
         opt_form.addRow("Минимальная опора", self.support)
         opt_form.addRow("Цель оптимизации", self.objective)
         opt_form.addRow("Лимит времени", self.time_limit)
@@ -220,7 +259,9 @@ class PalletWorkspace(QWidget):
         stack = self.bundle_mode.currentData() == "polygonal_stack"
         self.support.setToolTip("Опора между слоями в обоих направлениях. Минимум 50 %."
                                 if stack else "")
-        self.alternate.setEnabled(not polygonal)
+        mode = self.layer_mode.currentData()
+        self.alternate.setEnabled(not polygonal and mode == "auto")
+        self.allow_loss.setEnabled(mode == "bond" or (mode == "auto" and self.alternate.isChecked()))
         self.support.setEnabled(not polygonal)
         self.box_length.setEnabled(rectangular)
         self.box_width.setEnabled(rectangular)
@@ -248,6 +289,8 @@ class PalletWorkspace(QWidget):
         self.single_height.setValue(project.bundle.single_box_height_mm)
         self.boxes_count.setValue(project.bundle.boxes_per_bundle)
         self.box_quantity.setValue(project.box_quantity)
+        self.layer_mode.setCurrentIndex(max(0, self.layer_mode.findData(project.optimization.layer_mode)))
+        self.allow_loss.setChecked(project.optimization.allow_capacity_loss)
         self.alternate.setChecked(project.optimization.alternate_layers)
         self.support.setValue(project.optimization.minimum_support_percent)
         self.time_limit.setValue(project.optimization.time_limit_seconds)
@@ -271,6 +314,8 @@ class PalletWorkspace(QWidget):
         project.box_quantity = self.box_quantity.value()
         project.bundle.boxes_per_bundle = self.boxes_count.value()
         project.bundle.dxf_candidate_index = self.dxf_candidate_index
+        project.optimization.layer_mode = self.layer_mode.currentData()
+        project.optimization.allow_capacity_loss = self.allow_loss.isChecked()
         project.optimization.alternate_layers = self.alternate.isChecked()
         project.optimization.minimum_support_percent = self.support.value()
         project.optimization.time_limit_seconds = self.time_limit.value()

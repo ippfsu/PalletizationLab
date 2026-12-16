@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 
 from geometry.dxf_importer import import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
-from gui.workspace import BoxQuantity, NoWheelComboBox, NoWheelSpinBox, number
+from gui.workspace import LOSS_TIP, BoxQuantity, layer_modes, NoWheelComboBox, NoWheelSpinBox, number
 from models.project import Project
 
 
@@ -111,7 +111,20 @@ class DefaultsDialog(QDialog):
         form.addRow(actions)
 
         form = tab("Расчёт")
-        field("optimization.alternate_layers", "Чередовать слои", QCheckBox())
+        modes = field("optimization.layer_mode", "Способ формирования слоёв", layer_modes())
+        alternate = field("optimization.alternate_layers", "Чередовать слои", QCheckBox())
+        loss = field("optimization.allow_capacity_loss", "Допускать снижение вместимости ради перевязки", QCheckBox())
+
+        loss.setToolTip(LOSS_TIP)
+
+        def update_mode():
+            mode = modes.currentData()
+            alternate.setEnabled(mode == "auto")
+            loss.setEnabled(mode == "bond" or (mode == "auto" and alternate.isChecked()))
+
+        modes.currentIndexChanged.connect(update_mode)
+        alternate.toggled.connect(update_mode)
+        update_mode()
         support = field("optimization.minimum_support_percent", "Минимальная опора")
         support.setRange(0, 100)
         support.setSuffix(" %")

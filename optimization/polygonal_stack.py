@@ -44,7 +44,8 @@ def _support(a, b, control):
 
 
 def optimize_polygonal_stack(*, geometry, control=None, alternate_layers=True,
-                             minimum_support_percent=95.0, **options):
+                             minimum_support_percent=95.0, layer_mode="auto", allow_capacity_loss=False, **options):
+    alternate_layers = layer_mode == "bond" or (layer_mode == "auto" and alternate_layers)
     control = control or SearchControl()
     if not 0 <= minimum_support_percent <= 100:
         raise ValueError("Минимальная опора должна быть от 0 до 100 %.")
@@ -89,4 +90,7 @@ def optimize_polygonal_stack(*, geometry, control=None, alternate_layers=True,
                                alternating_used=second is not first,
                                pallet_support_percent=variant.minimum_support_percent,
                                minimum_support_percent=support, stack_note=note))
+    if alternate_layers and (layer_mode == "bond" or allow_capacity_loss):
+        from optimization.bonding import rank_layers
+        return rank_layers(results, geometry, threshold, allow_capacity_loss, control)
     return results
