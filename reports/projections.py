@@ -17,6 +17,7 @@ class TopView:
 
     def __init__(self, data: PalletData):
         length, width, _ = data.base_mm
+        self.data = data
         self.deck = QRectF(0, -width, length, width)
         self.bounds = QRectF(self.deck)
         self.paths = {}

@@ -94,6 +94,9 @@ class Document:
                 current, figure_height, available = [], 0, space
             current.append(row)
             available -= row.height
+        # A short table leaves space for a larger drawing without changing pagination.
+        if figure_height and current:
+            figure_height = min(self.span / aspect, figure_height + available)
         self.pages.append(Page(tuple(current), figure_height))
 
     def _row(self, values, font):
