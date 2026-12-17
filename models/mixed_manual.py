@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from shapely import affinity, box
 
+from geometry.pallet_bounds import working_size
 from geometry.manual_validation import Body, validate
 
 from geometry.orientation import orient
@@ -24,6 +25,7 @@ class MixedLayer:
         self.project = project
         self.pallet = box(0, 0, p.length_mm, p.width_mm)
         m = p.max_overhang_mm
+        working_size(p.length_mm, p.width_mm, p.max_overhang_mm)
         self.envelope = box(-m, -m, p.length_mm+m, p.width_mm+m)
         self.z = p.base_height_mm
         self.groups = {self.z: []}

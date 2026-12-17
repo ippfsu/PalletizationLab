@@ -445,7 +445,7 @@ class ManualLayerDialog(QDialog):
         flip = " · перевёрнута" if p.flipped else ""
         text = f"Пачка № {i+1} · {angle}°{flip} · {label} {percent:.2f}% ({shape.area*percent/100:.2f} мм²)"
         for kind, region in self.report.regions.get(key, ()):
-            label = {"support": "Без опоры", "collision": "Пересечение", "outside": "За пределом свеса"}[kind]
+            label = {"support": "Без опоры", "collision": "Пересечение", "outside": "За рабочей областью"}[kind]
             text += f" · {label} {region.area:.3f} мм²"
         return text
 
@@ -459,13 +459,14 @@ class ManualLayerDialog(QDialog):
         self.zones = []
         scene = self.view.scene()
         scene.clear()
+        deck_pen = QPen(QColor("#a27d50"))
+        deck_pen.setCosmetic(True)
+        scene.addPath(outline_path(self.layer.pallet), deck_pen, QBrush(QColor("#eedec9")))
         pen = QPen(QColor("#74839a"))
         pen.setCosmetic(True)
         pen.setStyle(Qt.PenStyle.DashLine)
-        scene.addPath(outline_path(self.layer.envelope), pen)
-        pen = QPen(QColor("#a27d50"))
-        pen.setCosmetic(True)
-        scene.addPath(outline_path(self.layer.pallet), pen, QBrush(QColor("#eedec9")))
+        if self.layer.envelope.bounds != self.layer.pallet.bounds:
+            scene.addPath(outline_path(self.layer.envelope), pen)
         self.draw_context(scene)
         if self.above.isChecked():
             pen = QPen(QColor("#796097"), 1, Qt.PenStyle.DashLine)

@@ -587,6 +587,10 @@ class MainWindow(QMainWindow):
         best = metrics
         if stop_reason:
             self.statusBar().showMessage(f"{stop_reason} Показана лучшая найденная схема.")
+        elif self.project.pallet.max_overhang_mm < 0:
+            self.statusBar().showMessage(
+                f"Расчёт завершён. Отступ от каждого края не менее {-self.project.pallet.max_overhang_mm:g} мм."
+            )
         elif best.max_overhang_mm > 1e-7:
             self.statusBar().showMessage(
                 f"Расчёт завершён. Использован свес {best.max_overhang_mm:.1f} мм "

@@ -8,6 +8,7 @@ from dataclasses import dataclass, asdict, field, fields, replace
 from math import floor
 from typing import Literal
 
+from geometry.pallet_bounds import working_size
 from optimization.search_control import SearchControl, SearchStopped, continue_search
 
 
@@ -385,8 +386,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
             bundle_length_mm, bundle_width_mm, bundle_height_mm]
     if any(v <= 0 for v in vals) or base_height_mm < 0 or boxes_per_bundle < 1:
         raise ValueError("Все размеры должны быть положительными, высота основания — неотрицательной, количество коробок — не менее 1.")
-    if max_overhang_mm < 0:
-        raise ValueError("Разрешённый свес не может быть отрицательным.")
+    work_length, work_width = working_size(pallet_length_mm, pallet_width_mm, max_overhang_mm)
     if not 0 <= minimum_support_percent <= 100:
         raise ValueError("Минимальная опора должна находиться в диапазоне от 0 до 100 %." )
     if max_total_height_mm <= base_height_mm:
@@ -399,7 +399,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     # the same physical rectangle and must not change the generated layout.
     swapped_input = bundle_length_mm < bundle_width_mm
     bl, bw = max(bundle_length_mm, bundle_width_mm), min(bundle_length_mm, bundle_width_mm)
-    envelope_area = (pallet_length_mm + 2 * max_overhang_mm) * (pallet_width_mm + 2 * max_overhang_mm)
+    envelope_area = work_length * work_width
     estimated_candidates = envelope_area / (bl * bw)
     if estimated_candidates > 25000:
         raise ValueError("Слишком мелкие пачки относительно паллеты: расчёт потребовал бы более 25 000 размещений на слой. Проверьте размеры пачки и единицы измерения.")

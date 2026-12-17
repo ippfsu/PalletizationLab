@@ -621,3 +621,19 @@ def test_rectangular_variant_levels_save_reopen(tmp_path, monkeypatch):
     assert reopened.box_scene.bundle_count == 2*n-1
     reopened.close()
     window.close()
+
+
+def test_negative_allowance_roundtrip(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    page = window.pallet_page
+    page.max_overhang.setValue(-20.5)
+    page.write_project(window.project)
+    assert window.project.pallet.max_overhang_mm == -20.5
+    page.max_overhang.setValue(0)
+    page.load_project(window.project)
+    assert page.max_overhang.value() == -20.5
+    window.deleteLater()
+    app.processEvents()

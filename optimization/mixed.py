@@ -4,6 +4,7 @@ from decimal import Decimal
 from heapq import heapify, heappop, heappush
 from math import isfinite
 
+from geometry.pallet_bounds import working_size
 from models.kits import requirements
 from optimization.search_control import SearchStopped
 from optimization.bonding import improve_order, vertical as valid_columns
@@ -143,10 +144,11 @@ def pack(project, *, control, template=()):
 
 def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
     p = project.pallet
-    dimensions = [p.length_mm, p.width_mm, p.base_height_mm,
-                  p.max_total_height_mm, p.max_overhang_mm]
+    working_size(p.length_mm, p.width_mm, p.max_overhang_mm)
+    dimensions = [p.length_mm, p.width_mm, p.base_height_mm, p.max_total_height_mm]
     if not all(isfinite(d) and d >= 0 for d in dimensions):
         raise ValueError("Проверьте размеры паллеты и свес")
+    dimensions.append(p.max_overhang_mm)
     quantities = []
     for row in project.order:
         b = row.bundle

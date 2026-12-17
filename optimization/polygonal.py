@@ -7,6 +7,7 @@ import numpy as np
 import shapely as sh
 from shapely import Polygon, STRtree, affinity, box, get_parts, prepare, union_all
 
+from geometry.pallet_bounds import working_size
 from geometry.orientation import orient
 from optimization.rectangular import RectPlacement, optimize_rectangular
 from optimization.nfp import contacts
@@ -251,8 +252,7 @@ def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options
         raise ValueError("Для расчёта нужен корректный замкнутый DXF-контур.")
     control = control or SearchControl()
     limit = options.get("max_overhang_mm", 0)
-    width = options["pallet_length_mm"] + 2*limit
-    height = options["pallet_width_mm"] + 2*limit
+    width, height = working_size(options["pallet_length_mm"], options["pallet_width_mm"], limit)
     # Remove DXF origin noise on a working copy only.
     local = orient(geometry, 0)
     snapped = sh.transform(local, lambda xy: np.round(xy, 8))

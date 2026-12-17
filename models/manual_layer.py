@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from math import floor, isfinite
 
 from shapely import affinity, union_all
+from geometry.pallet_bounds import working_size
 from geometry.orientation import orient
 from geometry.manual_validation import Body, validate
 from shapely.geometry import box
@@ -53,6 +54,7 @@ class ManualLayer:
         self.groups = [list(level) for level in levels] if levels else [list(placements)]
         self.pallet = box(0, 0, pallet.length_mm, pallet.width_mm)
         limit = pallet.max_overhang_mm
+        working_size(pallet.length_mm, pallet.width_mm, pallet.max_overhang_mm)
         self.envelope = box(-limit, -limit, pallet.length_mm + limit, pallet.width_mm + limit)
 
     @property

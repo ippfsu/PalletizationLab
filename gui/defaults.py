@@ -87,7 +87,7 @@ class DefaultsDialog(QDialog):
         self.width.valueChanged.connect(self.sync_preset)
         field("pallet.base_height_mm", "Высота основания")
         field("pallet.max_total_height_mm", "Макс. общая высота")
-        field("pallet.max_overhang_mm", "Свес по каждой стороне").setMinimum(0)
+        field("pallet.max_overhang_mm", "Свес (+) или отступ (−) с каждой стороны").setRange(-100000, 100000)
 
         form = tab("Пачка")
         mode = field("bundle.mode", "Геометрия", NoWheelComboBox())

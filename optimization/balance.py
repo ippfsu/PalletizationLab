@@ -194,6 +194,8 @@ class Balance:
 
         def shift(moment, low, high):
             # A rigid translation must keep the entire footprint on the deck.
+            inset = max(0, -self.project.pallet.max_overhang_mm)
+            low, high = low-inset, high-inset
             if low+high < -1e-8:
                 return 0.
             return max(-low, min(high, -moment/volume))
@@ -251,7 +253,7 @@ class Balance:
             if step and limit <= lower+1e-8:
                 break
             trial = replace(self.project, order=rows, auto_quantity=False,
-                            pallet=replace(deck, max_overhang_mm=0,
+                            pallet=replace(deck, max_overhang_mm=min(0, deck.max_overhang_mm),
                                            max_total_height_mm=round(deck.base_height_mm+limit, 9)))
             loads, left = _pack_group(trial, control=self.control, template=())
             if len(loads) != 1 or any(left):
