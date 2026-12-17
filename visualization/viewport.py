@@ -16,6 +16,15 @@ from visualization.pallet_scene import PalletScene
 from visualization.view_controls import export_pallet_png, rotate_camera
 
 
+PALLET_COLOR = "#d4ae7f"
+
+
+def _bundle_fill(color: str) -> str:
+    """Blend 30% white into 3D fills while keeping the shared 2D palette intact."""
+    channels = bytes.fromhex(color.removeprefix("#"))
+    return "#" + bytes(round(value + (255 - value) * 0.30) for value in channels).hex()
+
+
 class LayerSelector(QSpinBox):
     def wheelEvent(self, event):
         event.ignore()
@@ -124,8 +133,8 @@ class Viewport(QFrame):
     def _build_demo_scene(self, pv):
         pallet = pv.Box(bounds=(0, 1200, 0, 800, 0, 140))
         bundle = pv.Box(bounds=(80, 480, 80, 380, 140, 340))
-        self.plotter.add_mesh(pallet, color="#b88b55", show_edges=True)
-        self.plotter.add_mesh(bundle, color="#d5dce3", show_edges=True)
+        self.plotter.add_mesh(pallet, color=PALLET_COLOR, show_edges=True)
+        self.plotter.add_mesh(bundle, color=_bundle_fill("#d5dce3"), show_edges=True)
         self.plotter.add_axes()
         self.plotter.set_background("#202833")
         self.plotter.view_isometric()
@@ -227,20 +236,21 @@ def draw_pallet_scene(plotter, scene):
     groups = []
     for batch in scene.batches:
         points = pv.PolyData(batch.origins, force_float=False)
+        fill = _bundle_fill(batch.color)
         if batch.size is not None:
             x, y, z = batch.size
             mesh = pv.Box(bounds=(0, x, 0, y, 0, z))
-            actors = [bundle_actor(points, mesh, batch.color, show_edges=True)]
+            actors = [bundle_actor(points, mesh, fill, show_edges=True)]
         else:
             vertices, faces, lines = batch.mesh
-            actors = [bundle_actor(points, pv.PolyData(vertices, faces), batch.color),
+            actors = [bundle_actor(points, pv.PolyData(vertices, faces), fill),
                       bundle_actor(points, pv.PolyData(vertices, lines=lines), "#8795a5")]
         groups.append((batch, points, actors))
 
     length, width, base = scene.pallet_size
     pallet = pv.Box(bounds=(0, length, 0, width, 0, max(1.0, base)))
     plotter.clear()
-    pallet_actor = plotter.add_mesh(pallet, color="#b88b55", show_edges=True, render=False)
+    pallet_actor = plotter.add_mesh(pallet, color=PALLET_COLOR, show_edges=True, render=False)
     for _, _, actors in groups:
         for actor in actors:
             plotter.add_actor(actor, reset_camera=False, render=False)
