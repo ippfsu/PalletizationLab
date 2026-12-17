@@ -106,7 +106,7 @@ def dimensioned_figure(view: TopView, elevation):
     dims = measure(view, elevation)
 
     def paint(painter, rect):
-        inner = rect.adjusted(120, 120, -120, -320)
+        inner = rect.adjusted(120, 120, -120, -385)
         if inner.width() < 350 or inner.height() < 350:
             raise ValueError("Недостаточно места для схемы с размерами.")
         transform = view.transform(inner)
@@ -133,7 +133,7 @@ def dimensioned_figure(view: TopView, elevation):
                 finally:
                     painter.restore()
 
-            x, y, w = rect.left(), rect.bottom()-190, rect.width()
+            x, y, w = rect.left(), rect.bottom()-255, rect.width()
             painter.fillRect(QRectF(x, y, w, 120), QColor(styles.STRIPE))
             for i, side in enumerate(SIDES):
                 col = QRectF(x+i*w/4, y, w/4, 56)
@@ -141,9 +141,9 @@ def dimensioned_figure(view: TopView, elevation):
                 failed = dims.margins[i] < -dims.limit - EPS
                 text = ("! " if failed else "") + dims.side(i)
                 _label(painter, col.translated(0, 52), text, "#963710" if failed else styles.INK, True)
-            _label(painter, QRectF(x, y+127, w/2, 60), dims.requirement, styles.INK)
+            _label(painter, QRectF(x, y+127, w, 60), dims.requirement, styles.INK)
             height = f"Высота с паллетой {mm(dims.total_height)} мм · основание {mm(dims.base_height)} мм"
-            _label(painter, QRectF(x+w/2, y+127, w/2, 60), height, styles.INK)
+            _label(painter, QRectF(x, y+190, w, 60), height, styles.INK)
         finally:
             painter.restore()
 
