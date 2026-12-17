@@ -4,6 +4,7 @@ from datetime import date
 
 from reports.dimensions import dimensioned_figure, mm
 from reports.layout import Document
+from reports.labels import legend
 from reports.projections import TopView
 
 
@@ -81,6 +82,7 @@ def layer_documents(data, *, copies=1, warning=""):
         subtitle = (f"{data.project}\nСнизу вверх   {order}\n"
                     f"Номера слоёв   {_numbers(group.numbers)}   ·   Всего {len(group.numbers)}   ·   {orientation}")
         footer = f"{date.today():%d.%m.%Y}   ·   Размеры в мм   ·   Передний край внизу"
+        footer += "\n" + legend(view.layers[group.elevations[0]])
         if group.short_boxes:
             footer += f"\nШтриховка — неполная пачка, коробок {group.short_boxes} из {part.per_bundle}"
         if warning:

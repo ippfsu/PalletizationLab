@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor
 from reports import styles
 from reports.dimensions import _label, dimensioned_figure, measure, mm
 from reports.layout import Document
+from reports.labels import legend
 from reports.layers import group_layers
 from reports.projections import TopView
 
@@ -18,7 +19,7 @@ def _composition(part):
         if count and boxes:
             height = part.height_mm * boxes / part.per_bundle
             size = " × ".join(map(mm, (part.length_mm, part.width_mm, height)))
-            rows.append((label, size, boxes, count, count * boxes))
+            rows.append((f"{part.item+1:02d} · {label}", size, boxes, count, count * boxes))
     return rows
 
 
@@ -75,12 +76,13 @@ def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
         title = f"Карта укладки   /   Паллеты № 1–{copies}"
     title += f"   /   Схема {code}"
     footer = f"{date.today():%d.%m.%Y}   ·   Размеры в мм   ·   Передний край внизу"
+    footer += "\n" + legend(view.layers[z])
     if part.short_boxes and layer == len(levels):
         footer += "\nШтриховка — неполная пачка"
     if warning:
         footer += "\nВнимание! " + warning
     doc = Document(title, data.project,
-                   [("Пачка", 2), ("Размеры, мм", 3.2), ("Кор./пач.", 1.6),
+                   [("Поз. · Пачка", 2.5), ("Размеры, мм", 3.2), ("Кор./пач.", 1.6),
                     ("Пачек", 1.4), ("Коробок", 1.6)],
                    _composition(part), figure=figure, aspect=0.75,
                    orientation="portrait", footer=footer)

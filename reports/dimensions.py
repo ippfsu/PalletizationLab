@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QTransform
 
 from reports import styles
 from reports.projections import TopView
+from reports.labels import draw_marks
 
 EPS = 1e-7
 SIDES = ("Слева", "Справа", "Спереди", "Сзади")
@@ -106,7 +107,7 @@ def dimensioned_figure(view: TopView, elevation):
     dims = measure(view, elevation)
 
     def paint(painter, rect):
-        inner = rect.adjusted(120, 120, -120, -385)
+        inner = rect.adjusted(120, 120, -120, -445)
         if inner.width() < 350 or inner.height() < 350:
             raise ValueError("Недостаточно места для схемы с размерами.")
         transform = view.transform(inner)
@@ -114,6 +115,7 @@ def dimensioned_figure(view: TopView, elevation):
         try:
             painter.setRenderHint(QPainter.Antialiasing)
             draw(painter, inner)
+            missing = draw_marks(painter, view, elevation, transform)
             for vertical in (False, True):
                 painter.save()
                 try:
@@ -134,6 +136,15 @@ def dimensioned_figure(view: TopView, elevation):
                     painter.restore()
 
             x, y, w = rect.left(), rect.bottom()-255, rect.width()
+            if missing:
+                poses = {(pos.item, pos.angle, pos.flipped) for pos, _ in view.layers[elevation]}
+                if len(poses) == 1:
+                    item, angle, flipped = next(iter(poses))
+                    operation = "П " if flipped else ""
+                    note = f"Весь слой — позиция {item+1:02d}   {operation}{angle}°"
+                else:
+                    note = f"Проверьте раскладку! Без обозначений — {missing}."
+                _label(painter, QRectF(x, y-62, w, 58), note, "#963710", True)
             painter.fillRect(QRectF(x, y, w, 120), QColor(styles.STRIPE))
             for i, side in enumerate(SIDES):
                 col = QRectF(x+i*w/4, y, w/4, 56)
