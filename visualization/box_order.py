@@ -4,6 +4,11 @@ from dataclasses import replace
 from visualization.pallet_scene import BundleInstances
 
 
+def order_scene(scene, boxes, order):
+    """Use the same layer capacities for the preview and truck thumbnails."""
+    return trim_scene(scene, boxes, order.per_bundle, order.layer_sizes)
+
+
 def trim_scene(scene, boxes, per_bundle, layer_sizes=()):
     if boxes == scene.bundle_count * per_bundle:
         return scene

@@ -471,3 +471,40 @@ def test_bonded_project_reopens_with_both_results(app, tmp_path, monkeypatch):
     assert other.mixed_page.allow_loss.isChecked()
     assert other.pallet_variants[0].alternating_used and other.mixed_page.pallets == expected
     other.close()
+
+
+def test_truck_export_preserves_short_bundle_above_unequal_layers(app, monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    from shapely import box
+    from models.manual_layer import ManualLayer, ManualPlacement
+    from optimization.box_order import BoxOrder, load_boxes
+    from optimization.search_control import SearchControl
+    from visualization.pallet_scene import prepare_pallet_scene
+
+    window = MainWindow()
+    project = window.project
+    levels = [[ManualPlacement(400*i, 0) for i in range(n)] for n in (3, 2, 1)]
+    layer = ManualLayer(box(0, 0, 400, 400), project.pallet, project.bundle, levels[0], levels=levels)
+    window.box_scene = prepare_pallet_scene(layer, geometry=layer.geometry, manual=True,
+                                            control=SearchControl())
+    truck = window.truck_page
+    truck.box_order = BoxOrder(LoadedPallet(1200, 800, 744, 120), 144, 3, 200, 20,
+                               quantity=103, layer_sizes=layer.layer_sizes)
+    truck.result = load_boxes(order=truck.box_order, length_mm=truck.length.value(),
+                              width_mm=truck.width.value(), height_mm=truck.height.value(),
+                              control=SearchControl())
+    captured = []
+
+    def picture(plotter, scene):
+        captured.append(scene)
+        return QImage(32, 32, QImage.Format_RGB32)
+
+    monkeypatch.setattr("pyvista.Plotter", MagicMock())
+    monkeypatch.setattr("gui.truck_export.render_pallet", picture)
+    export_report(window, tmp_path / "103.png", QProgressDialog())
+    window.close()
+    scene, = captured
+    assert (scene.layers, scene.bundle_count) == (3, 6)
+    top = scene.batches[-1]
+    assert top.origins[:, 2].tolist() == [544]
+    assert max(pt[2] for pt in top.mesh[0]) == 30

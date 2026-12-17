@@ -27,7 +27,7 @@ from gui.dxf_preview_dialog import DxfPreviewDialog
 from gui.manual_layer_dialog import ManualLayerDialog
 from models.manual_layer import ManualLayer
 from optimization.box_order import BoxOrder, load_boxes
-from visualization.box_order import trim_scene
+from visualization.box_order import order_scene
 from optimization.polygonal import optimize_polygonal
 from optimization.polygonal_stack import optimize_polygonal_stack
 from optimization.rectangular import RectPackingVariant, optimize_rectangular
@@ -697,7 +697,7 @@ class MainWindow(QMainWindow):
         if self.box_template is None or not boxes:
             return
         plan = self.box_plan
-        scene = trim_scene(self.box_scene, boxes, plan.per_bundle, plan.layer_sizes)
+        scene = order_scene(self.box_scene, boxes, plan)
         if page.viewport.full_scene is not scene:
             page.viewport.show_pallet_scene(scene)
         values = [min(scene.bundles_per_layer, scene.bundle_count), scene.layers,

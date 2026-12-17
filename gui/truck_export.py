@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
 from optimization.box_order import shipment_types
-from visualization.box_order import trim_scene
+from visualization.box_order import order_scene
 from optimization.search_control import SearchControl, SearchStopped
 from visualization.pallet_scene import mixed_scene
 from visualization.truck_report import compose_report, group_pallets, render_pallet, save_report
@@ -35,7 +35,7 @@ def export_report(window, path, progress):
             if mixed:
                 scene = mixed_scene(mixed.snapshot, mixed.pallets[sources[index]], control=SearchControl())
             elif truck.box_order:
-                scene = trim_scene(window.box_scene, loads[index].boxes, truck.box_order.per_bundle)
+                scene = order_scene(window.box_scene, loads[index].boxes, truck.box_order)
             else:
                 scene = window.pallet_page.viewport.full_scene
             return render_pallet(plotter, scene)
