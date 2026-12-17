@@ -32,8 +32,8 @@ def documents(window, kind):
         raise ValueError("Неизвестный вид документа.")
 
 
-def add_pdf_menu(window, file_menu):
-    menu = file_menu.addMenu("Экспорт PDF")
+def document_menu(window, file_menu, label, handler):
+    menu = file_menu.addMenu(label)
     single, mixed = window.pallet_page, window.mixed_page
     entries = [
         ("single", "Карта укладки", single.export_card),
@@ -51,7 +51,7 @@ def add_pdf_menu(window, file_menu):
         action = menu.addAction(title+"…")
         action.setData(kind)
         action.setEnabled(False)
-        action.triggered.connect(lambda checked=False, k=kind, t=title: export_dialog(window, k, t))
+        action.triggered.connect(lambda checked=False, k=kind, t=title: handler(window, k, t))
         actions.append((action, button))
 
     def refresh():
