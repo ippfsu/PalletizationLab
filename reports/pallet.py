@@ -50,27 +50,7 @@ def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
     if part.short_boxes:
         facts.append(f"Неполная пачка   {part.short_boxes} из {part.per_bundle}")
 
-    def figure(painter, rect):
-        header = min(620, rect.height() * 0.30)
-        if header < 410:
-            raise ValueError("Слишком длинная подпись для карты A4. Сократите название проекта.")
-        x, y, w = rect.left(), rect.top(), rect.width()
-        area = QRectF(x, y, w*0.43, header)
-        target = QRectF(picture.rect())
-        target.setSize(target.size().scaled(area.size(), Qt.KeepAspectRatio))
-        target.moveCenter(area.center())
-        painter.drawImage(target, picture)
-        start = y + (header - 65*len(facts))/2
-        for i, fact in enumerate(facts):
-            line = QRectF(x+w*0.43, start+i*65, w*0.57, 64)
-            if i < 2:
-                painter.fillRect(line, QColor(styles.HEADER))
-            _label(painter, line, fact, styles.INK, i < 2)
-        band = QRectF(x, y+header+10, w, 62)
-        painter.fillRect(band, QColor(styles.STRIPE))
-        _label(painter, band, caption, styles.INK, True)
-        plan(painter, rect.adjusted(0, header+90, 0, 0))
-
+    figure = card_figure(picture, facts, caption, plan)
     title = f"Карта укладки   /   Паллета № {data.number}"
     if copies > 1:
         title = f"Карта укладки   /   Паллеты № 1–{copies}"
@@ -89,3 +69,28 @@ def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
     if len(doc.pages) != 1:
         raise ValueError("Состав паллеты не помещается на одном листе A4.")
     return doc
+
+
+def card_figure(picture, facts, caption, plan):
+    def figure(painter, rect):
+        header = min(620, rect.height()-1010, max(410, rect.height()*0.30))
+        if header < 65*len(facts):
+            raise ValueError("Слишком длинная подпись для карты A4. Сократите название проекта.")
+        x, y, w = rect.left(), rect.top(), rect.width()
+        area = QRectF(x, y, w*0.43, header)
+        target = QRectF(picture.rect())
+        target.setSize(target.size().scaled(area.size(), Qt.KeepAspectRatio))
+        target.moveCenter(area.center())
+        painter.drawImage(target, picture)
+        start = y + (header - 65*len(facts))/2
+        for i, fact in enumerate(facts):
+            line = QRectF(x+w*0.43, start+i*65, w*0.57, 64)
+            if i < 2:
+                painter.fillRect(line, QColor(styles.HEADER))
+            _label(painter, line, fact, styles.INK, i < 2)
+        band = QRectF(x, y+header+10, w, 62)
+        painter.fillRect(band, QColor(styles.STRIPE))
+        _label(painter, band, caption, styles.INK, True)
+        plan(painter, rect.adjusted(0, header+90, 0, 0))
+
+    return figure

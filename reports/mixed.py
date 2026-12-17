@@ -1,0 +1,54 @@
+"""Production card for one calculated mixed pallet, with a plan at a chosen Z."""
+from datetime import date
+
+from PySide6.QtGui import QColor
+
+from visualization.pallet_scene import mixed_color
+from reports.dimensions import dimensioned_figure, measure, mm
+from reports.labels import legend
+from reports.layout import Document
+from reports.pallet import card_figure
+from reports.projections import TopView
+
+
+def composition(data):
+    for part in data.parts:
+        size = " × ".join(map(mm, (part.length_mm, part.width_mm, part.height_mm)))
+        name = part.name
+        if part.kit:
+            name += f" · комплект № {part.kit}"
+        full, short = divmod(part.boxes, part.per_bundle)
+        if full + bool(short) != part.bundles:
+            raise ValueError(f"Проверьте количество пачек позиции {part.item+1}.")
+        if full:
+            yield (f"{part.item+1:02d}", name, size, part.per_bundle, full, full*part.per_bundle)
+        if short:
+            yield (f"{part.item+1:02d}", name + " · неполная", size, short, 1, short)
+    yield ("", "Итого на паллете", "", "", len(data.positions), data.boxes)
+
+
+def mixed_card(data, picture, *, level=1, group=1, warning=""):
+    levels = data.levels
+    if not 1 <= level <= len(levels) or picture.isNull():
+        raise ValueError("Выберите паллету с рассчитанной раскладкой.")
+    z = levels[level-1]
+    view = TopView(data)
+    dims = measure(view)
+    size = " × ".join(map(mm, (dims.cargo.width(), dims.cargo.height(),
+                               dims.total_height-dims.base_height)))
+    facts = [f"Коробок на паллете   {data.boxes}",
+             f"Пачек   {len(data.positions)}     /     Позиций   {len(data.parts)}",
+             f"Груз   {size} мм", f"Отметка установки   {mm(z)} мм от пола"]
+    caption = f"Уровень {level} из {len(levels)}   ·   Пачек на отметке {len(view.layers[z])}"
+    footer = f"{date.today():%d.%m.%Y}   ·   Размеры в мм   ·   Передний край внизу\n"
+    footer += legend(view.layers[z])
+    if any(part.short_boxes for part in data.parts):
+        footer += "\nНеполная пачка учтена по числу коробок. На схеме и в размерах сохранена расчётная высота полной пачки."
+    if warning:
+        footer += "\nВнимание! " + warning
+    colors = {f"{p.item+1:02d}": QColor(mixed_color(p.item)).lighter(125) for p in data.parts}
+    return Document(f"Сборная паллета № {data.number}   /   Группа {group}", data.project,
+                    [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
+                     ("Пачек", 1.5), ("Коробок", 1.9)], composition(data),
+                    figure=card_figure(picture, facts, caption, dimensioned_figure(view, z)),
+                    min_figure=1360, row_colors=colors, aspect=0.75, orientation="portrait", footer=footer)

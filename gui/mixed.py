@@ -91,6 +91,10 @@ class MixedPage(QWidget):
         self.selector.setToolTip("Выберите конкретную паллету для просмотра или ручного изменения.")
         status.addWidget(self.selector)
         status.addWidget(edit)
+        self.export_card = QPushButton("Карта сборной паллеты (PNG)…")
+        self.export_card.setToolTip("Состав всей выбранной паллеты и схема выбранного уровня.")
+        self.export_card.clicked.connect(self.export_selected)
+        status.addWidget(self.export_card)
         self.repeat_saved = QPushButton("Повторить сохранённый слой")
         self.repeat_saved.clicked.connect(self.apply_template)
         status.addWidget(self.repeat_saved)
@@ -272,7 +276,12 @@ class MixedPage(QWidget):
         self.cell(i, 10, row.boxes_for(value))
         self.reset_result()
 
+    def export_selected(self):
+        from gui.pallet_export import mixed_dialog
+        mixed_dialog(self)
+
     def reset_result(self):
+        self.export_card.setEnabled(False)
         if self.window.truck_page.mixed_source:
             self.window.truck_page.set_loaded_pallet(None)
         self.pallets = []
@@ -463,6 +472,7 @@ class MixedPage(QWidget):
     def display(self, number, scene):
         self.view.show_pallet_scene(scene)
         self.shown = number
+        self.export_card.setEnabled(True)
         self.sync_range()
         group = self.rows[self.pallets[number-1][0].item].group
         text = f"{self.summary}   ·   Группа №{group} · на паллете {self.loads[number-1].boxes} коробок"

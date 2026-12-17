@@ -340,6 +340,14 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     monkeypatch.setattr("pyvista.Plotter", MagicMock())
     monkeypatch.setattr("gui.truck_export.render_pallet",
                         lambda *args: QImage(32, 32, QImage.Format_RGB32))
+    from gui.pallet_export import selected_mixed_card
+    monkeypatch.setattr("gui.pallet_export.render_pallet",
+                        lambda *args: QImage(32, 32, QImage.Format_RGB32))
+    assert restored.export_card.isEnabled()
+    card = selected_mixed_card(restored)
+    assert "№ 2" in card.title and card.pages[0].rows[-1].cells[-2:] == ("1", "7")
+    assert "неполная" in card.pages[0].rows[0].cells[1]
+    assert "П —" in card.footer
     export_report(other, tmp_path / "report.png", QProgressDialog())
     assert not QImage(str(tmp_path / "report.png")).isNull()
     other.pallet_page.pallet_length.setValue(1100)
@@ -606,3 +614,57 @@ def test_export_layer_set_and_cancel(app, tmp_path):
     page.box_width.setValue(310)
     assert not page.export_layers.isEnabled()
     window.close()
+
+
+def test_mixed_card_selected_level_names_and_quantities(app, monkeypatch, tmp_path):
+    from gui.pallet_export import selected_mixed_card
+    from models.project import BundleSettings, OrderItem
+
+    window = MainWindow()
+    page = window.mixed_page
+    assert not page.export_card.isEnabled()
+    window.project.order = [OrderItem("Короб", 3, BundleSettings("rectangular", 600, 400, 10, 40)),
+                            OrderItem("Вставка", 10, BundleSettings("rectangular", 600, 400, 10, 20))]
+    window.project.order[1].set_boxes(193)
+    window.pallet_page.max_height.setValue(944)
+    page.load()
+    page.calculate()
+    wait_for_calculation(window)
+    page.view.layer_selector.setValue(2)
+    page.table.item(1, 0).setText("Вкладыш")
+    scene = page.view.full_scene
+    monkeypatch.setattr("gui.pallet_export._picture", lambda _: QImage(32, 32, QImage.Format_RGB32))
+    doc = selected_mixed_card(page)
+    rows = [r.cells for sheet in doc.pages for r in sheet.rows]
+    assert [r[-1] for r in rows] == ["120", "180", "13", "313"]
+    assert rows[-1][-2] == "13" and rows[2][1] == "Вкладыш · неполная"
+    assert len(doc.pages) == 1
+    path = tmp_path / "Карта.png"
+    monkeypatch.setattr("gui.pallet_export.QFileDialog.getSaveFileName", lambda *args: (str(path), ""))
+    monkeypatch.setattr("gui.pallet_export.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
+    page.export_card.click()
+    assert QImage(str(path)).height() == 3508
+    assert page.view.full_scene is scene and page.view.layer_selector.value() == 2
+    window.pallet_page.base_height.setValue(150)
+    assert not page.export_card.isEnabled()
+    with pytest.raises(ValueError):
+        selected_mixed_card(page)
+    window.close()
+
+
+def test_mixed_card_long_table(app):
+    from models.project import BundleSettings, OrderItem, Project
+    from reports.data import mixed_pallets
+    from reports.mixed import mixed_card
+
+    project = Project(order=[OrderItem(f"Длинное название изделия № {i+1}", 1,
+                                       BundleSettings("rectangular", 100, 100)) for i in range(32)])
+    pallet = [Placement(i, i%8*100, i//8*100, 144, False) for i in range(32)]
+    data = next(mixed_pallets(project, [pallet]))
+    doc = mixed_card(data, QImage(32, 32, QImage.Format_RGB32))
+    assert len(doc.pages) > 1
+    rows = [r.cells for sheet in doc.pages for r in sheet.rows]
+    assert [int(r[0]) for r in rows[:-1]] == list(range(1, 33))
+    assert rows[-1][-2:] == ("32", "640")
+    for index in range(len(doc.pages)):
+        assert not doc.image(index, 100).isNull()

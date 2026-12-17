@@ -43,7 +43,7 @@ class Document:
     """Optional first-page drawing followed by a table with repeating headers."""
 
     def __init__(self, title, project, columns, rows, *, paper="A4", orientation="auto",
-                 figure=None, aspect=1.0, footer="Размеры в мм"):
+                 figure=None, aspect=1.0, footer="Размеры в мм", min_figure=100, row_colors=None):
         if paper not in ("A4", "A3") or orientation not in ("auto", "portrait", "landscape"):
             raise ValueError("Недопустимый формат или ориентация листа.")
         if not isfinite(aspect) or aspect <= 0:
@@ -54,6 +54,7 @@ class Document:
             raise ValueError("Укажите положительные ширины колонок.")
         self.title, self.project, self.footer = title, project, footer
         self.figure = figure
+        self.row_colors = row_colors or {}
         self.title_font = styles.font(18, True)
         self.body_font = styles.font()
         self.head_font = styles.font(10, True)
@@ -78,17 +79,21 @@ class Document:
             raise ValueError("Заголовок и подписи не оставляют места для таблицы.")
         self.pages = []
         current = []
-        figure_height = min(self.span / aspect, space * 0.62) if figure else 0
+        figure_height = max(min_figure, min(self.span / aspect, space * 0.62)) if figure else 0
         available = space
         for values in rows:
             row = self._row(values, self.body_font)
             if row.height > space:
                 raise ValueError("Строка не помещается на странице. Выберите другой формат листа.")
             if not current and figure_height:
-                figure_height = min(figure_height, space - row.height - 40)
-                if figure_height < 100:
-                    raise ValueError("Недостаточно места для изображения и первой строки.")
-                available -= figure_height + 40
+                if space - row.height - 40 < min_figure:
+                    if space < min_figure:
+                        raise ValueError("Недостаточно места для схемы. Сократите заголовок.")
+                    self.pages.append(Page((), space))
+                    figure_height = 0
+                else:
+                    figure_height = min(figure_height, space - row.height - 40)
+                    available -= figure_height + 40
             if row.height > available:
                 self.pages.append(Page(tuple(current), figure_height))
                 current, figure_height, available = [], 0, space
@@ -138,9 +143,11 @@ class Document:
                 finally:
                     painter.restore()
                 y += page.figure_height + 40
-            for n, row in enumerate((self.header, *page.rows)):
+            for n, row in enumerate((self.header, *page.rows) if page.rows else ()):
                 background = styles.HEADER if not n else styles.STRIPE if n % 2 == 0 else "white"
                 painter.fillRect(QRectF(120, y, self.span, row.height), QColor(background))
+                if n and row.cells[0] in self.row_colors:
+                    painter.fillRect(QRectF(120, y, self.widths[0], row.height), self.row_colors[row.cells[0]])
                 x = 120
                 for cell, w in zip(row.cells, self.widths):
                     text(QRectF(x+PAD, y+PAD, w-2*PAD, row.height-2*PAD),

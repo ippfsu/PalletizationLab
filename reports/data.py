@@ -140,12 +140,15 @@ def mixed_composition(project, counts, previous):
             for i, count in counts.items()}
 
 
-def mixed_pallets(project, pallets):
+def mixed_pallets(project, pallets, *, selected=None):
     """Stream snapshots in order. Preserve calculated mixed geometry even for short bundles."""
     previous = Counter()
     profiles = {}
     for number, pallet in enumerate(pallets, 1):
         counts = Counter(p.item for p in pallet)
+        if selected is not None and number != selected:
+            previous.update(counts)
+            continue
         boxes = mixed_composition(project, counts, previous)
         parts = []
         for i in sorted(counts):
@@ -157,6 +160,8 @@ def mixed_pallets(project, pallets):
         positions = (Position(p.item, p.x, p.y, p.z, _angle(p), p.flipped,
                               project.order[p.item].bundle.bundle_height_mm) for p in pallet)
         yield _pallet(project, number, parts, positions)
+        if selected is not None:
+            return
         previous.update(counts)
 
 

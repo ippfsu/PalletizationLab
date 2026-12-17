@@ -1,14 +1,17 @@
 """Export the selected pallet independently of the visible VTK camera."""
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
-from reports.data import single_pallet
+from models.kits import incomplete, requirements
+from reports.data import single_pallet, mixed_pallets
+from reports.mixed import mixed_card
 from reports.pallet import pallet_card
 from reports.layers import layer_documents
-from storage.results import single_key
+from storage.results import inputs, single_key
 from visualization.truck_report import render_pallet, save_report
 
 
@@ -32,18 +35,42 @@ def selected_data(window):
 
 
 def selected_card(window):
-    import pyvista as pv
-
     data, copies = selected_data(window)
     page = window.pallet_page
     scene = page.viewport.full_scene
-    plotter = pv.Plotter(off_screen=True, window_size=(1200, 960))
-    try:
-        picture = render_pallet(plotter, scene)
-    finally:
-        plotter.close()
+    picture = _picture(scene)
     return pallet_card(data, picture, layer=page.viewport.layer_selector.value() or 1,
                        copies=copies, warning=window.card_warning)
+
+
+def _picture(scene):
+    import pyvista as pv
+
+    plotter = pv.Plotter(off_screen=True, window_size=(1200, 960))
+    try:
+        return render_pallet(plotter, scene)
+    finally:
+        plotter.close()
+
+
+def selected_mixed_card(page):
+    project = page.window.project
+    scene = page.view.full_scene
+    if not page.pallets or scene is None or inputs(project, mixed=True) != page.input_key:
+        raise ValueError("Исходные данные изменились. Пересчитайте сборный груз.")
+    number = page.shown
+    data = next(mixed_pallets(project, page.pallets, selected=number))
+    if (data.boxes != page.loads[number-1].boxes or len(data.positions) != scene.bundle_count
+            or data.levels != scene.elevations):
+        raise ValueError("Состав не совпадает с расчётом. Пересчитайте сборный груз.")
+    counts = Counter(p.item for p in data.positions)
+    warnings = [f"Неполный комплект № {kit}." for kit in incomplete(requirements(project), counts)]
+    contact = page.contacts[number-1]
+    threshold = project.optimization.minimum_support_percent
+    if contact and contact[0]*100 + 1e-7 < threshold:
+        warnings.append(f"Опора ниже {threshold:g} % на высоте {contact[1]:g} мм.")
+    return mixed_card(data, _picture(scene), level=page.view.layer_selector.value() or 1,
+                      group=project.order[data.parts[0].item].group, warning=" ".join(warnings))
 
 
 def export_dialog(window):
@@ -67,10 +94,14 @@ def export_dialog(window):
 def save_layers(window, parent, progress):
     data, copies = selected_data(window)
     documents = layer_documents(data, copies=copies, warning=window.card_warning)
+    return _save_set(parent, f"Паллета {data.number} — схемы слоёв",
+                     [(f"Схема {group.code}", doc) for group, doc in documents], progress)
+
+
+def _save_set(parent, base, documents, progress):
     total = sum(len(doc.pages) for _, doc in documents)
     progress.setRange(0, total)
     progress.setValue(0)
-    base = f"Паллета {data.number} — схемы слоёв"
     destination = parent / base
     suffix = 1
     while destination.exists():
@@ -81,13 +112,13 @@ def save_layers(window, parent, progress):
         folder = Path(tmp) / "sheets"
         folder.mkdir()
         number = 0
-        for group, doc in documents:
+        for label, doc in documents:
             for index in range(len(doc.pages)):
                 number += 1
-                progress.setLabelText(f"Схема {group.code} · лист {number} из {total}")
+                progress.setLabelText(f"{label} · лист {number} из {total}")
                 if progress.wasCanceled():
                     return None
-                path = folder / f"{number:04d} — Схема {group.code}.png"
+                path = folder / f"{number:04d} — {label}.png"
                 save_report(doc.image(index, numbering=(number, total)), path)
                 progress.setValue(number)
                 if progress.wasCanceled():
@@ -112,3 +143,35 @@ def layers_dialog(window):
     finally:
         progress.close()
         progress.deleteLater()
+
+
+def mixed_dialog(page):
+    window = page.window
+    title = f"Сборная паллета {page.shown}"
+    try:
+        doc = selected_mixed_card(page)
+        if len(doc.pages) == 1:
+            name, _ = QFileDialog.getSaveFileName(window, title, title+".png", "Изображение PNG (*.png)")
+            if not name:
+                return
+            path = Path(name)
+            if not path.suffix:
+                path = path.with_suffix(".png")
+            if path.suffix.lower() != ".png":
+                raise ValueError("Выберите файл PNG.")
+            save_report(doc.image(0), path)
+        else:
+            parent = QFileDialog.getExistingDirectory(window, f"Папка для комплекта из {len(doc.pages)} листов")
+            if not parent:
+                return
+            progress = QProgressDialog("Подготовка карты", "Отмена", 0, len(doc.pages), window)
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setAutoReset(False)
+            try:
+                path = _save_set(Path(parent), title, [(title, doc)], progress)
+            finally:
+                progress.close()
+                progress.deleteLater()
+        window.statusBar().showMessage(f"Карта сохранена: {path}" if path else "Экспорт отменён.")
+    except Exception as exc:
+        QMessageBox.warning(window, "Не удалось сохранить карту сборной паллеты", str(exc))
