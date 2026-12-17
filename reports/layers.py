@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 from reports.dimensions import dimensioned_figure, mm
-from reports.layout import Document
+from reports.layout import Document, Sheet
 from reports.labels import legend
 from reports.projections import TopView
 
@@ -57,7 +57,7 @@ def _numbers(numbers):
     return "см. таблицу"
 
 
-def layer_documents(data, *, copies=1, warning=""):
+def layer_documents(data, *, copies=1, warning="", sheet=Sheet()):
     view = TopView(data)
     groups = group_layers(view)
     part, = data.parts
@@ -93,7 +93,7 @@ def layer_documents(data, *, copies=1, warning=""):
                        [("Слой", 1), ("Отметка от пола, мм", 2.4), ("Пачек в слое", 1.6),
                         ("Коробок в слое", 1.9)], rows, footer=footer,
                        figure=dimensioned_figure(view, group.elevations[0]),
-                       orientation="portrait", aspect=0.95)
+                       paper=sheet.paper, orientation=sheet.orientation, aspect=0.95, min_figure=930)
         docs.append((group, doc))
     # A short last layer and a repeated layer must share the same drawing scale.
     height = min(doc.pages[0].figure_height for _, doc in docs)

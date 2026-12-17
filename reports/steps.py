@@ -11,7 +11,7 @@ from geometry.orientation import orient
 from models.kits import incomplete, requirements
 from reports.dimensions import dimensioned_figure, mm
 from reports.labels import legend
-from reports.layout import Document
+from reports.layout import Document, Sheet
 from reports.projections import TopView
 from visualization.pallet_scene import mixed_color
 
@@ -76,7 +76,7 @@ def installation(data, project):
     return replace(data, positions=tuple(poses))
 
 
-def step_documents(data, project):
+def step_documents(data, project, *, sheet=Sheet()):
     data = installation(data, project)
     view = TopView(data)
     levels = data.levels
@@ -111,7 +111,7 @@ def step_documents(data, project):
                        [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
                         ("Пачек", 1.5), ("Коробок", 1.9)], rows,
                        figure=dimensioned_figure(view, z, step_height=top), min_figure=1000,
-                       row_colors=colors, aspect=0.95, orientation="portrait", footer=footer)
+                       row_colors=colors, aspect=0.95, paper=sheet.paper, orientation=sheet.orientation, footer=footer)
         docs.append((f"Шаг {n}", doc))
     height = min(doc.pages[0].figure_height for _, doc in docs)
     for _, doc in docs:

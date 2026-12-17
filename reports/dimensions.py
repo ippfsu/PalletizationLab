@@ -107,7 +107,9 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
     dims = measure(view, elevation)
 
     def paint(painter, rect):
-        inner = rect.adjusted(120, 120, -120, -445)
+        sidebar = rect.width() >= 2700 and rect.width() > 2*rect.height()
+        inner = (rect.adjusted(120, 120, -1220, -120) if sidebar
+                 else rect.adjusted(120, 120, -120, -445))
         if inner.width() < 350 or inner.height() < 350:
             raise ValueError("Недостаточно места для схемы с размерами.")
         transform = view.transform(inner)
@@ -136,6 +138,8 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
                     painter.restore()
 
             x, y, w = rect.left(), rect.bottom()-255, rect.width()
+            if sidebar:
+                x, y, w = rect.right()-1080, rect.center().y()-225, 1080
             if missing:
                 poses = {(pos.item, pos.angle, pos.flipped) for pos, _ in view.layers[elevation]}
                 if len(poses) == 1:
@@ -147,6 +151,20 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
                         raise ValueError(f"Не помещаются обозначения пачек на отметке {mm(elevation)} мм.")
                     note = f"Проверьте раскладку! Без обозначений — {missing}."
                 _label(painter, QRectF(x, y-62, w, 58), note, "#963710", True)
+            if sidebar:
+                for i, side in enumerate(SIDES):
+                    row = QRectF(x, y+70*i, w, 70)
+                    painter.fillRect(row, QColor(styles.STRIPE if i % 2 else styles.HEADER))
+                    _label(painter, row.adjusted(0, 0, -w*0.6, 0), side, styles.MUTED)
+                    failed = dims.margins[i] < -dims.limit - EPS
+                    text = ("! " if failed else "") + dims.side(i)
+                    _label(painter, row.adjusted(w*0.4, 0, 0, 0), text, "#963710" if failed else styles.INK, True)
+                _label(painter, QRectF(x, y+300, w, 60), dims.requirement, styles.INK)
+                height = (f"Высота после шага {mm(step_height)} мм" if step_height is not None
+                          else f"Высота с паллетой {mm(dims.total_height)} мм")
+                _label(painter, QRectF(x, y+370, w, 60), height, styles.INK, True)
+                _label(painter, QRectF(x, y+430, w, 60), f"Основание {mm(dims.base_height)} мм", styles.INK)
+                return
             painter.fillRect(QRectF(x, y, w, 120), QColor(styles.STRIPE))
             for i, side in enumerate(SIDES):
                 col = QRectF(x+i*w/4, y, w/4, 56)

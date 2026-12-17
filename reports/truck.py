@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPen
 
 from reports import styles
 from reports.dimensions import mm
-from reports.layout import Document
+from reports.layout import Document, Sheet
 from visualization.pallet_scene import mixed_color
 
 
@@ -47,7 +47,7 @@ def _plan(data):
                     break
             else:
                 if len(data.loads) > 1:
-                    raise ValueError("Номера типов не помещаются на плане A4. Используйте быстрый экспорт PNG.")
+                    raise ValueError("Номера типов не помещаются на плане. Выберите альбомный A3 или быстрый экспорт PNG.")
         painter.setPen(QPen(QColor(styles.INK), 3))
         painter.drawRect(floor)
         painter.setFont(styles.font(10, True))
@@ -57,7 +57,7 @@ def _plan(data):
     return draw
 
 
-def truck_card(data, *, order=None, order_loads=(), mixed=False):
+def truck_card(data, *, order=None, order_loads=(), mixed=False, sheet=Sheet()):
     layout = data.layout
     if not data.labels or len(data.labels) != len(layout.placements):
         raise ValueError("Проверьте расчёт загрузки автомобиля.")
@@ -106,5 +106,5 @@ def truck_card(data, *, order=None, order_loads=(), mixed=False):
     return Document("Загрузка автомобиля", summary,
                     [("Тип", 1), ("Паллеты", 4), ("Д × Ш × В, мм", 4), ("Паллет", 1.7),
                      ("Коробок на паллете", 2.8), ("Всего коробок", 2.4)], rows,
-                    orientation="landscape", figure=_plan(data), aspect=3.2,
+                    paper=sheet.paper, orientation=sheet.orientation, figure=_plan(data), aspect=3.2,
                     min_figure=450, row_colors={str(i+1): _color(i) for i in counts}, footer=footer)

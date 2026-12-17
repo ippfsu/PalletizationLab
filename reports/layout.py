@@ -2,12 +2,18 @@
 from dataclasses import dataclass
 from math import ceil, isfinite
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter
+from PySide6.QtCore import QMarginsF, QRectF, Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPageLayout, QPageSize, QPainter
 
 from reports import styles
 
 PAD = 16
+
+
+@dataclass(frozen=True)
+class Sheet:
+    paper: str = "A4"
+    orientation: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,7 @@ class Document:
         landscape = orientation == "landscape" or (
             orientation == "auto" and ((figure and aspect >= 1.6) or len(columns) > 6))
         self.width, self.height = (long, short) if landscape else (short, long)
+        self.sheet = Sheet(paper, "landscape" if landscape else "portrait")
         self.span = self.width - 240
         total = sum(weights)
         self.widths = [self.span * w / total for w in weights]
@@ -162,6 +169,12 @@ class Document:
                  f"Лист {number} из {total}", self.small_font, styles.INK, Qt.AlignRight)
         finally:
             painter.restore()
+
+    def page_layout(self):
+        """PDF and print targets use the same physical sheet and internal margins as PNG."""
+        size = QPageSize.A4 if self.sheet.paper == "A4" else QPageSize.A3
+        orientation = QPageLayout.Landscape if self.width > self.height else QPageLayout.Portrait
+        return QPageLayout(QPageSize(size), orientation, QMarginsF(), QPageLayout.Millimeter)
 
     def image(self, index, dpi=300, *, numbering=None):
         if not 72 <= dpi <= 600:

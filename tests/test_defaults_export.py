@@ -716,3 +716,61 @@ def test_truck_card_many_types_and_scaled_gap(app):
     assert len(rows) == 33 and rows[-1][-1] == "528"
     assert sum(int(row[-1]) for row in rows[:-1]) == 528
     assert all(not doc.image(i).isNull() for i in range(len(doc.pages)))
+
+
+def test_sheet_dialog_apply_and_cancel(app, monkeypatch):
+    from PySide6.QtWidgets import QComboBox, QDialog
+    from reports.layout import Sheet
+
+    window = MainWindow()
+    assert window.sheet == Sheet()
+
+    def choose(dialog):
+        paper, orientation = dialog.findChildren(QComboBox)
+        paper.setCurrentText("A3")
+        orientation.setCurrentIndex(orientation.findData("landscape"))
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", choose)
+    window.sheet_action.trigger()
+    assert window.sheet == Sheet("A3", "landscape")
+
+    def cancel(dialog):
+        paper, orientation = dialog.findChildren(QComboBox)
+        assert paper.currentText() == "A3" and orientation.currentData() == "landscape"
+        paper.setCurrentText("A4")
+        return QDialog.Rejected
+
+    monkeypatch.setattr(QDialog, "exec", cancel)
+    window.sheet_action.trigger()
+    assert window.sheet == Sheet("A3", "landscape")
+    window.close()
+
+
+@pytest.mark.parametrize("paper,orientation,width,height", [
+    ("A4", "portrait", 210, 297), ("A4", "landscape", 297, 210),
+    ("A3", "portrait", 297, 420), ("A3", "landscape", 420, 297)])
+def test_production_sheet_sizes(app, paper, orientation, width, height):
+    from models.project import BundleSettings, OrderItem, Project
+    from reports.data import mixed_pallets
+    from reports.layout import Sheet
+    from reports.mixed import mixed_card
+    from reports.steps import step_documents
+
+    project = Project(order=[OrderItem(f"Короб № {i+1}", 1, BundleSettings("rectangular", 100, 100))
+                             for i in range(32)])
+    pallet = [Placement(i, i%8*100, i//8*100, 144, False) for i in range(32)]
+    data = next(mixed_pallets(project, [pallet]))
+    sheet = Sheet(paper, orientation)
+    picture = QImage(32, 32, QImage.Format_RGB32)
+    picture.fill(0xff99ddff)
+    for doc in (mixed_card(data, picture, sheet=sheet), step_documents(data, project, sheet=sheet)[0][1]):
+        page = doc.page_layout()
+        assert (page.fullRect().width(), page.fullRect().height()) == (width, height)
+        assert page.paintRect() == page.fullRect()
+        assert doc.sheet == sheet
+        rows = [r.cells for page in doc.pages for r in page.rows]
+        assert [int(r[0]) for r in rows[:-1]] == list(range(1, 33))
+        for index in range(len(doc.pages)):
+            image = doc.image(index, dpi=100)
+            assert (image.width(), image.height()) == (round(width*100/25.4), round(height*100/25.4))

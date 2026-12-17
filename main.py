@@ -145,7 +145,15 @@ class MainWindow(QMainWindow):
         self.exit_action.triggered.connect(self.close)
         for action in (self.new_action, self.open_action, self.save_action, self.save_as_action):
             file_menu.addAction(action)
-        file_menu.addSeparator(); file_menu.addAction(self.exit_action)
+        from gui.page_setup import configure
+        from reports.layout import Sheet
+
+        self.sheet = Sheet()
+        file_menu.addSeparator()
+        self.sheet_action = file_menu.addAction("Параметры листа…")
+        self.sheet_action.triggered.connect(lambda: configure(self))
+        file_menu.addSeparator()
+        file_menu.addAction(self.exit_action)
         menu = self.menuBar().addMenu("Настройки")
         self.defaults_action = menu.addAction("Редактировать умолчания…")
         self.defaults_action.triggered.connect(self.edit_defaults)

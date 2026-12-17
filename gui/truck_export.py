@@ -26,7 +26,7 @@ def production_card(window):
 
     truck = window.truck_page
     return truck_card(selected_truck(window), order=truck.box_order, order_loads=truck.order_loads,
-                      mixed=truck.mixed_source)
+                      mixed=truck.mixed_source, sheet=window.sheet)
 
 
 def card_dialog(window):

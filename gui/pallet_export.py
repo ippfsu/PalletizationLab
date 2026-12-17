@@ -40,7 +40,7 @@ def selected_card(window):
     scene = page.viewport.full_scene
     picture = _picture(scene)
     return pallet_card(data, picture, layer=page.viewport.layer_selector.value() or 1,
-                       copies=copies, warning=window.card_warning)
+                       copies=copies, warning=window.card_warning, sheet=window.sheet)
 
 
 def _picture(scene):
@@ -78,7 +78,8 @@ def selected_mixed_card(page):
     if contact and contact[0]*100 + 1e-7 < threshold:
         warnings.append(f"Опора ниже {threshold:g} % на высоте {contact[1]:g} мм.")
     return mixed_card(data, _picture(scene), level=page.view.layer_selector.value() or 1,
-                      group=project.order[data.parts[0].item].group, warning=" ".join(warnings))
+                      group=project.order[data.parts[0].item].group, warning=" ".join(warnings),
+                      sheet=page.window.sheet)
 
 
 def export_dialog(window):
@@ -101,7 +102,7 @@ def export_dialog(window):
 
 def save_layers(window, parent, progress):
     data, copies = selected_data(window)
-    documents = layer_documents(data, copies=copies, warning=window.card_warning)
+    documents = layer_documents(data, copies=copies, warning=window.card_warning, sheet=window.sheet)
     return _save_set(parent, f"Паллета {data.number} — схемы слоёв",
                      [(f"Схема {group.code}", doc) for group, doc in documents], progress)
 
@@ -144,7 +145,7 @@ def steps_dialog(page):
 
     def save(window, parent, progress):
         data = selected_mixed_data(page)
-        docs = step_documents(data, window.project)
+        docs = step_documents(data, window.project, sheet=window.sheet)
         return _save_set(parent, f"Паллета {data.number} — шаги укладки", docs, progress)
 
     _sets_dialog(page.window, "Папка для шагов укладки", save)

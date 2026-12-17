@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor
 from visualization.pallet_scene import mixed_color
 from reports.dimensions import dimensioned_figure, measure, mm
 from reports.labels import legend
-from reports.layout import Document
+from reports.layout import Document, Sheet
 from reports.pallet import card_figure
 from reports.projections import TopView
 
@@ -27,7 +27,7 @@ def composition(data):
     yield ("", "Итого на паллете", "", "", len(data.positions), data.boxes)
 
 
-def mixed_card(data, picture, *, level=1, group=1, warning=""):
+def mixed_card(data, picture, *, level=1, group=1, warning="", sheet=Sheet()):
     levels = data.levels
     if not 1 <= level <= len(levels) or picture.isNull():
         raise ValueError("Выберите паллету с рассчитанной раскладкой.")
@@ -51,4 +51,5 @@ def mixed_card(data, picture, *, level=1, group=1, warning=""):
                     [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
                      ("Пачек", 1.5), ("Коробок", 1.9)], composition(data),
                     figure=card_figure(picture, facts, caption, dimensioned_figure(view, z)),
-                    min_figure=1360, row_colors=colors, aspect=0.75, orientation="portrait", footer=footer)
+                    row_colors=colors, aspect=0.75, min_figure=1000 if sheet.orientation == "landscape" else 1360,
+                    paper=sheet.paper, orientation=sheet.orientation, footer=footer)
