@@ -217,6 +217,10 @@ class PalletWorkspace(QWidget):
         self.order_selector.hide()
         left_layout.addWidget(self.order_summary)
         left_layout.addWidget(self.order_selector)
+        self.export_card = QPushButton("Карта укладки (PNG)…")
+        self.export_card.setEnabled(False)
+        self.export_card.setToolTip("Карта A4 для выбранной паллеты. При показе всех слоёв на схеме будет первый.")
+        left_layout.addWidget(self.export_card)
         left_layout.addStretch(1)
 
         right = QWidget()

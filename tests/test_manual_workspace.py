@@ -619,6 +619,13 @@ def test_rectangular_variant_levels_save_reopen(tmp_path, monkeypatch):
     assert reopened.project.manual_active
     assert reopened.box_template.layer_sizes == (n, n-1)
     assert reopened.box_scene.bundle_count == 2*n-1
+    from gui.pallet_export import selected_card
+    from PySide6.QtGui import QImage
+    assert reopened.pallet_page.export_card.isEnabled()
+    with patch("pyvista.Plotter"), patch("gui.pallet_export.render_pallet",
+                                        return_value=QImage(32, 32, QImage.Format_RGB32)):
+        card = selected_card(reopened)
+    assert card.pages[0].rows[0].cells[-1] == str((2*n-1)*20)
     reopened.close()
     window.close()
 

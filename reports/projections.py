@@ -1,7 +1,7 @@
 """Orthographic top views in pallet coordinates, independent of the VTK camera."""
 from collections import defaultdict
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QLineF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QTransform
 from shapely.geometry import box
 
@@ -21,6 +21,7 @@ class TopView:
         self.deck = QRectF(0, -width, length, width)
         self.bounds = QRectF(self.deck)
         self.paths = {}
+        self.heights = {part.item: part.height_mm for part in data.parts}
         self.layers = defaultdict(list)
         profiles = {}
         for part in data.parts:
@@ -67,7 +68,10 @@ class TopView:
                 painter.setPen(QPen(QColor(styles.INK), 2.5/scale))
                 for pos, path in self.layers[elevation]:
                     painter.setBrush(QColor(mixed_color(pos.item)).lighter(125))
-                    painter.drawPath(path.translated(pos.x, -pos.y))
+                    outline = path.translated(pos.x, -pos.y)
+                    painter.drawPath(outline)
+                    if pos.height_mm < self.heights[pos.item] - 1e-7:
+                        _hatch(painter, outline, scale)
                 # Keep the reference edge visible even under overhanging cargo.
                 painter.setBrush(Qt.NoBrush)
                 painter.setPen(QPen(QColor(styles.ACCENT), 4/scale, Qt.DashLine))
@@ -76,3 +80,17 @@ class TopView:
                 painter.restore()
 
         return draw
+
+def _hatch(painter, outline, scale):
+    """Mark the short bundle in print units, clipping out DXF holes."""
+    painter.save()
+    try:
+        painter.setClipPath(outline, Qt.IntersectClip)
+        painter.setPen(QPen(QColor(styles.MUTED), 2/scale))
+        rect = outline.boundingRect()
+        x = rect.left() - rect.height()
+        while x < rect.right():
+            painter.drawLine(QLineF(x, rect.bottom(), x + rect.height(), rect.top()))
+            x += 25/scale
+    finally:
+        painter.restore()

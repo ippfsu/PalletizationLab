@@ -527,3 +527,50 @@ def test_gap_box_order_and_invalidation(app):
     truck.gap.setValue(0)
     assert truck.result is None and not truck.export.isEnabled()
     window.close()
+
+
+def test_compact_card_selected_pallet_and_layer(app, monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+    from gui.pallet_export import selected_card
+
+    window = MainWindow()
+    page = window.pallet_page
+    assert not page.export_card.isEnabled()
+    page.box_quantity.setValue(2753)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    assert page.export_card.isEnabled()
+    captured = []
+
+    def picture(plotter, scene):
+        captured.append(scene)
+        image = QImage(100, 80, QImage.Format_RGB32)
+        image.fill(0xff99ddff)
+        return image
+
+    monkeypatch.setattr("pyvista.Plotter", MagicMock())
+    monkeypatch.setattr("gui.pallet_export.render_pallet", picture)
+    full = selected_card(window)
+    assert "1–2" in full.title and len(full.pages) == 1
+    assert full.pages[0].rows[0].cells[-2:] == ("64", "1280")
+    page.order_selector.setCurrentIndex(1)
+    page.viewport.layer_selector.setValue(2)
+    original = page.viewport.full_scene
+    last = selected_card(window)
+    assert "№ 3" in last.title and "Штриховка" in last.footer
+    assert [row.cells[-2:] for row in last.pages[0].rows] == [("9", "180"), ("1", "13")]
+    assert "130" in last.pages[0].rows[1].cells[1]
+    path = tmp_path / "Карта.png"
+    monkeypatch.setattr("gui.pallet_export.QFileDialog.getSaveFileName",
+                        lambda *args: (str(path.with_suffix("")), ""))
+    monkeypatch.setattr("gui.pallet_export.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
+    page.export_card.click()
+    saved = QImage(str(path))
+    assert (saved.width(), saved.height()) == (2480, 3508)
+    assert page.viewport.full_scene is original and captured[-1] is original
+    assert page.viewport.layer_selector.value() == 2 and page.order_selector.currentIndex() == 1
+    page.box_length.setValue(410)
+    assert not page.export_card.isEnabled()
+    with pytest.raises(ValueError):
+        selected_card(window)
+    window.close()

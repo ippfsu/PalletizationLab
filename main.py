@@ -68,8 +68,11 @@ class MainWindow(QMainWindow):
         self.pallet_page.edit_variant.clicked.connect(lambda: self.edit_manual_layer(from_variant=True))
         self.truck_page.calculate.clicked.connect(self.calculate_truck)
         self.truck_page.export.clicked.connect(self.export_truck)
+        self.pallet_page.export_card.clicked.connect(self.export_card)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
         self.box_template = None
+        self.card_variant = None
+        self.pallet_page.export_card.setEnabled(False)
         self.pallet_page.box_quantity.valueChanged.connect(self.update_box_order)
         self.pallet_page.order_selector.currentIndexChanged.connect(self.preview_order)
         self.truck_page.height.valueChanged.connect(self.update_box_order)
@@ -98,6 +101,8 @@ class MainWindow(QMainWindow):
             return
         # Keep the last drawing visible when a replacement calculation is cancelled.
         self.box_template = None
+        self.card_variant = None
+        self.pallet_page.export_card.setEnabled(False)
         self.pallet_page.variant_selector.setEnabled(False)
         self.pallet_page.edit_variant.setEnabled(False)
         self.pallet_page.order_selector.hide()
@@ -295,6 +300,8 @@ class MainWindow(QMainWindow):
 
     def clear_pallet_results(self):
         self.box_template = None
+        self.card_variant = None
+        self.pallet_page.export_card.setEnabled(False)
         self.box_scene = None
         self.pallet_page.order_summary.clear()
         self.pallet_page.order_selector.hide()
@@ -430,7 +437,7 @@ class MainWindow(QMainWindow):
             layer.pallet_width_mm + front + back,
             layer.base_height_mm + layer.layers * layer.bundle_height_mm,
             layer.total_bundles * layer.boxes_per_bundle,
-        ))
+        ), warning=warnings)
         self.statusBar().showMessage(warnings or "Ручная схема применена.")
 
     @staticmethod
@@ -646,13 +653,16 @@ class MainWindow(QMainWindow):
             variant.total_boxes,
         ))
 
-    def set_box_template(self, variant, pallet):
+    def set_box_template(self, variant, pallet, *, warning=""):
         self.dxf_path = self.dxf_path or self.pallet_page.dxf_source_path
         self.project.bundle.dxf_source = self.dxf_path
         self.project.results["single_v1"] = single_key(self.project)
         self.box_template = BoxOrder(pallet, variant.base_height_mm, variant.bundles_per_layer,
                                      variant.bundle_height_mm, variant.boxes_per_bundle,
                                      layer_sizes=getattr(variant, "layer_sizes", ()))
+        self.card_variant = variant
+        self.card_warning = warning
+        self.pallet_page.export_card.setEnabled(True)
         self.box_scene = self.pallet_page.viewport.full_scene
         table = self.pallet_page.results_table
         self.template_stats = [table.item(i, 1).text() if not table.isRowHidden(i) else "—"
@@ -713,6 +723,10 @@ class MainWindow(QMainWindow):
             page.results_table.item(row, 1).setToolTip(str(value))
             if row >= 5:
                 page.results_table.setRowHidden(row, value == "—")
+
+    def export_card(self):
+        from gui.pallet_export import export_dialog
+        export_dialog(self)
 
     def export_truck(self):
         from gui.truck_export import export_dialog
