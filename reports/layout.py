@@ -106,8 +106,9 @@ class Document:
         height = max(_height(s, w - 2*PAD, font) for s, w in zip(cells, self.widths))
         return Row(cells, height + 2*PAD)
 
-    def paint(self, painter, index, target):
+    def paint(self, painter, index, target, *, numbering=None):
         page = self.pages[index]
+        number, total = numbering or (index+1, len(self.pages))
         painter.save()
         try:
             scale = min(target.width()/self.width, target.height()/self.height)
@@ -151,11 +152,11 @@ class Document:
             text(QRectF(120, self.bottom+50, self.span-420, self.footer_height),
                  self.footer, self.small_font, styles.MUTED)
             text(QRectF(self.width-520, self.bottom+50, 400, self.footer_height),
-                 f"Лист {index+1} из {len(self.pages)}", self.small_font, styles.INK, Qt.AlignRight)
+                 f"Лист {number} из {total}", self.small_font, styles.INK, Qt.AlignRight)
         finally:
             painter.restore()
 
-    def image(self, index, dpi=300):
+    def image(self, index, dpi=300, *, numbering=None):
         if not 72 <= dpi <= 600:
             raise ValueError("Разрешение должно быть от 72 до 600 dpi.")
         image = QImage(round(self.width*dpi/254), round(self.height*dpi/254), QImage.Format_RGB32)
@@ -166,7 +167,7 @@ class Document:
         image.setDotsPerMeterY(round(dpi / 0.0254))
         painter = QPainter(image)
         try:
-            self.paint(painter, index, QRectF(image.rect()))
+            self.paint(painter, index, QRectF(image.rect()), numbering=numbering)
         finally:
             painter.end()
         return image

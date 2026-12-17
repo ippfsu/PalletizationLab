@@ -574,3 +574,35 @@ def test_compact_card_selected_pallet_and_layer(app, monkeypatch, tmp_path):
     with pytest.raises(ValueError):
         selected_card(window)
     window.close()
+
+
+def test_export_layer_set_and_cancel(app, tmp_path):
+    from unittest.mock import Mock
+    from gui.pallet_export import save_layers
+
+    window = MainWindow()
+    page = window.pallet_page
+    assert not page.export_layers.isEnabled()
+    page.box_quantity.setValue(993)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    page.viewport.layer_selector.setValue(2)
+    scene = page.viewport.full_scene
+    assert page.export_layers.isEnabled()
+    tmp_path = tmp_path / "Экспорт"
+    tmp_path.mkdir()
+    existing = tmp_path / "Паллета 1 — схемы слоёв"
+    existing.mkdir()
+    folder = save_layers(window, tmp_path, QProgressDialog())
+    files = sorted(folder.glob("*.png"))
+    assert folder != existing and not list(existing.iterdir())
+    assert [p.stem[-1] for p in files] == ["A", "B", "C"]
+    assert all(QImage(str(path)).height() == 3508 for path in files)
+    progress = Mock()
+    progress.wasCanceled.side_effect = [False, True]
+    assert save_layers(window, tmp_path, progress) is None
+    assert set(tmp_path.iterdir()) == {folder, existing}
+    assert page.viewport.layer_selector.value() == 2 and page.viewport.full_scene is scene
+    page.box_width.setValue(310)
+    assert not page.export_layers.isEnabled()
+    window.close()

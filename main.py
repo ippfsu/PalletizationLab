@@ -69,10 +69,12 @@ class MainWindow(QMainWindow):
         self.truck_page.calculate.clicked.connect(self.calculate_truck)
         self.truck_page.export.clicked.connect(self.export_truck)
         self.pallet_page.export_card.clicked.connect(self.export_card)
+        self.pallet_page.export_layers.clicked.connect(self.export_layers)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
         self.box_template = None
         self.card_variant = None
         self.pallet_page.export_card.setEnabled(False)
+        self.pallet_page.export_layers.setEnabled(False)
         self.pallet_page.box_quantity.valueChanged.connect(self.update_box_order)
         self.pallet_page.order_selector.currentIndexChanged.connect(self.preview_order)
         self.truck_page.height.valueChanged.connect(self.update_box_order)
@@ -103,6 +105,7 @@ class MainWindow(QMainWindow):
         self.box_template = None
         self.card_variant = None
         self.pallet_page.export_card.setEnabled(False)
+        self.pallet_page.export_layers.setEnabled(False)
         self.pallet_page.variant_selector.setEnabled(False)
         self.pallet_page.edit_variant.setEnabled(False)
         self.pallet_page.order_selector.hide()
@@ -302,6 +305,7 @@ class MainWindow(QMainWindow):
         self.box_template = None
         self.card_variant = None
         self.pallet_page.export_card.setEnabled(False)
+        self.pallet_page.export_layers.setEnabled(False)
         self.box_scene = None
         self.pallet_page.order_summary.clear()
         self.pallet_page.order_selector.hide()
@@ -663,6 +667,7 @@ class MainWindow(QMainWindow):
         self.card_variant = variant
         self.card_warning = warning
         self.pallet_page.export_card.setEnabled(True)
+        self.pallet_page.export_layers.setEnabled(True)
         self.box_scene = self.pallet_page.viewport.full_scene
         table = self.pallet_page.results_table
         self.template_stats = [table.item(i, 1).text() if not table.isRowHidden(i) else "—"
@@ -723,6 +728,10 @@ class MainWindow(QMainWindow):
             page.results_table.item(row, 1).setToolTip(str(value))
             if row >= 5:
                 page.results_table.setRowHidden(row, value == "—")
+
+    def export_layers(self):
+        from gui.pallet_export import layers_dialog
+        layers_dialog(self)
 
     def export_card(self):
         from gui.pallet_export import export_dialog

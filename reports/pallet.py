@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor
 from reports import styles
 from reports.dimensions import _label, dimensioned_figure, measure, mm
 from reports.layout import Document
+from reports.layers import group_layers
 from reports.projections import TopView
 
 
@@ -21,15 +22,6 @@ def _composition(part):
     return rows
 
 
-def _same_layers(view):
-    def signature(layer):
-        return sorted((p.x, p.y, p.angle, p.flipped, p.height_mm) for p, _ in layer)
-
-    layers = iter(view.layers.values())
-    first = signature(next(layers))
-    return all(signature(layer) == first for layer in layers)
-
-
 def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
     if len(data.parts) != 1 or not 1 <= layer <= len(data.levels) or picture.isNull():
         raise ValueError("Для карты нужна паллета одного изделия с выбранным слоем и общим видом.")
@@ -39,10 +31,11 @@ def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
     z = levels[layer-1]
     dims = measure(view)
     plan = dimensioned_figure(view, z)
-    identical = _same_layers(view)
-    caption = f"Слой {layer} из {len(levels)}   ·   Пачек в слое {len(view.layers[z])}"
+    groups = group_layers(view)
+    code = next(g.code for g in groups if layer in g.numbers)
+    caption = f"Схема {code}   ·   Слой {layer} из {len(levels)}   ·   Пачек в слое {len(view.layers[z])}"
     if len(levels) > 1:
-        caption += "   ·   Все слои одинаковы" if identical else "   ·   Слои различаются"
+        caption += "   ·   Все слои одинаковы" if len(groups) == 1 else "   ·   Слои различаются"
     cargo = " × ".join(map(mm, (dims.cargo.width(), dims.cargo.height(),
                                dims.total_height - dims.base_height)))
     facts = [

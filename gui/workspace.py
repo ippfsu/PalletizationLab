@@ -221,6 +221,10 @@ class PalletWorkspace(QWidget):
         self.export_card.setEnabled(False)
         self.export_card.setToolTip("Карта A4 для выбранной паллеты. При показе всех слоёв на схеме будет первый.")
         left_layout.addWidget(self.export_card)
+        self.export_layers = QPushButton("Послойные схемы (PNG)…")
+        self.export_layers.setToolTip("Сохранить все отличающиеся схемы выбранной паллеты в новую папку.")
+        self.export_layers.setEnabled(False)
+        left_layout.addWidget(self.export_layers)
         left_layout.addStretch(1)
 
         right = QWidget()
