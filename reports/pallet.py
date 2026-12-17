@@ -33,7 +33,7 @@ def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
     plan = dimensioned_figure(view, z)
     groups = group_layers(view)
     code = next(g.code for g in groups if layer in g.numbers)
-    caption = f"Схема {code}   ·   Слой {layer} из {len(levels)}   ·   Пачек в слое {len(view.layers[z])}"
+    caption = f"Слой {layer} из {len(levels)}   ·   Пачек в слое {len(view.layers[z])}"
     if len(levels) > 1:
         caption += "   ·   Все слои одинаковы" if len(groups) == 1 else "   ·   Слои различаются"
     cargo = " × ".join(map(mm, (dims.cargo.width(), dims.cargo.height(),
@@ -73,6 +73,7 @@ def pallet_card(data, picture, *, layer=1, copies=1, warning=""):
     title = f"Карта укладки   /   Паллета № {data.number}"
     if copies > 1:
         title = f"Карта укладки   /   Паллеты № 1–{copies}"
+    title += f"   /   Схема {code}"
     footer = f"{date.today():%d.%m.%Y}   ·   Размеры в мм   ·   Передний край внизу"
     if part.short_boxes and layer == len(levels):
         footer += "\nШтриховка — неполная пачка"
