@@ -2,6 +2,9 @@
 from collections import Counter
 from dataclasses import dataclass
 
+from shapely.geometry import Polygon
+
+from geometry.dxf_importer import import_dxf
 from models.manual_layer import ManualLayer
 from optimization.box_order import shipment_types
 from optimization.truck import LoadedPallet, TruckLayout
@@ -31,6 +34,7 @@ class Part:
     dxf_source: str | None
     candidate: int
     kit: int
+    profile: Polygon | None = None
 
     @property
     def short_boxes(self):
@@ -59,11 +63,23 @@ class PalletData:
         return max((p.z + p.height_mm for p in self.positions), default=self.base_mm[2])
 
 
-def _part(i, name, bundle, count, boxes, kit=0):
-    return Part(i, name, bundle.box_length_mm, bundle.box_width_mm, bundle.bundle_height_mm,
+def _part(i, name, bundle, count, boxes, kit=0, *, profile=None, dimensions=None):
+    length, width = dimensions or (bundle.box_length_mm, bundle.box_width_mm)
+    if bundle.mode != "rectangular" and profile is None:
+        if not bundle.dxf_source:
+            raise ValueError(f"Нет контура DXF для позиции {i+1}.")
+        candidates = import_dxf(bundle.dxf_source).candidates
+        if not 0 <= bundle.dxf_candidate_index < len(candidates):
+            raise ValueError(f"Контур DXF позиции {i+1} не найден.")
+        profile = candidates[bundle.dxf_candidate_index].geometry
+    if profile is not None:
+        x, y, right, back = profile.bounds
+        if abs(right-x-length) > 1e-6 or abs(back-y-width) > 1e-6:
+            raise ValueError(f"Изменились габариты контура позиции {i+1}.")
+    return Part(i, name, length, width, bundle.bundle_height_mm,
                 bundle.boxes_per_bundle, count, boxes,
                 bundle.dxf_source if bundle.mode != "rectangular" else None,
-                bundle.dxf_candidate_index, kit)
+                bundle.dxf_candidate_index, kit, profile)
 
 
 def _pallet(project, number, parts, positions):
@@ -76,7 +92,7 @@ def _angle(pos):
     return 90 * pos.rotated + 180 * pos.half_turned
 
 
-def single_pallet(project, variant, *, boxes=None, number=1):
+def single_pallet(project, variant, *, boxes=None, number=1, geometry=None):
     """Use the same global orientation batch order as the 3D partial-layer cut."""
     bundle = project.bundle
     manual = isinstance(variant, ManualLayer)
@@ -104,7 +120,14 @@ def single_pallet(project, variant, *, boxes=None, number=1):
                                           _angle(pos), pos.flipped, height))
                 left -= count
                 if not left:
-                    part = _part(0, project.name, bundle, len(positions), boxes)
+                    if manual:
+                        geometry = variant.geometry
+                        x, y, right, back = geometry.bounds
+                        dimensions = right-x, back-y
+                    else:
+                        dimensions = variant.bundle_length_mm, variant.bundle_width_mm
+                    part = _part(0, project.name, bundle, len(positions), boxes,
+                                 profile=geometry, dimensions=dimensions)
                     return _pallet(project, number, [part], positions)
 
 
@@ -120,13 +143,17 @@ def mixed_composition(project, counts, previous):
 def mixed_pallets(project, pallets):
     """Stream snapshots in order. Preserve calculated mixed geometry even for short bundles."""
     previous = Counter()
+    profiles = {}
     for number, pallet in enumerate(pallets, 1):
         counts = Counter(p.item for p in pallet)
         boxes = mixed_composition(project, counts, previous)
         parts = []
         for i in sorted(counts):
             row = project.order[i]
-            parts.append(_part(i, row.name, row.bundle, counts[i], boxes[i], row.kit))
+            part = _part(i, row.name, row.bundle, counts[i], boxes[i], row.kit,
+                         profile=profiles.get(i))
+            profiles[i] = part.profile
+            parts.append(part)
         positions = (Position(p.item, p.x, p.y, p.z, _angle(p), p.flipped,
                               project.order[p.item].bundle.bundle_height_mm) for p in pallet)
         yield _pallet(project, number, parts, positions)

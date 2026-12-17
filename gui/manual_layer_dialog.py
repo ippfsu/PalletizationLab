@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import replace
 
 from PySide6.QtCore import QRect, QRectF, Qt, QSignalBlocker
-from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
     QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox, QSizePolicy, QStackedLayout,
@@ -15,17 +15,7 @@ from shapely import STRtree, affinity, box, shortest_line, get_parts
 from geometry.manual_contact import first_contact
 from geometry.manual_validation import collision_zone, contact_fraction, Report
 from models.manual_layer import ManualLayer, ManualPlacement
-
-
-def outline_path(shape):
-    path = QPainterPath()
-    for ring in (shape.exterior, *shape.interiors):
-        first, *points = ring.coords
-        path.moveTo(first[0], -first[1])
-        for x, y in points:
-            path.lineTo(x, -y)
-        path.closeSubpath()
-    return path
+from visualization.outline import outline_path
 
 
 class InfoLabel(QLabel):
