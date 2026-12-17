@@ -146,12 +146,14 @@ class MainWindow(QMainWindow):
         for action in (self.new_action, self.open_action, self.save_action, self.save_as_action):
             file_menu.addAction(action)
         from gui.page_setup import configure
+        from gui.pdf_export import add_pdf_menu
         from reports.layout import Sheet
 
         self.sheet = Sheet()
         file_menu.addSeparator()
         self.sheet_action = file_menu.addAction("Параметры листа…")
         self.sheet_action.triggered.connect(lambda: configure(self))
+        self.pdf_menu = add_pdf_menu(self, file_menu)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
         menu = self.menuBar().addMenu("Настройки")
