@@ -394,6 +394,8 @@ class TruckWorkspace(QWidget):
         layout.addWidget(self.calculate)
         self.export = QPushButton("Экспорт PNG…")
         layout.addWidget(self.export)
+        self.export_card = QPushButton("Карта загрузки (PNG)…")
+        layout.addWidget(self.export_card)
         layout.addStretch(1)
         scene = QWidget()
         scene_layout = QVBoxLayout(scene)
@@ -443,12 +445,14 @@ class TruckWorkspace(QWidget):
     def clear_result(self):
         self.result = None
         self.export.setEnabled(False)
+        self.export_card.setEnabled(False)
         self.plan.draw(self.length.value(), self.width.value())
         self.summary.setText("Загрузка не рассчитана.")
 
     def show_layout(self, result):
         self.result = result
         self.export.setEnabled(bool(result.placements))
+        self.export_card.setEnabled(bool(result.placements))
         self.plan.draw(self.length.value(), self.width.value(), result.placements, result.numbers)
         rest = "" if self.box_order and not self.box_order.quantity else f" · Осталось: {result.remaining}"
         text = (f"Загружено паллет: {len(result.placements)}{rest}\n"

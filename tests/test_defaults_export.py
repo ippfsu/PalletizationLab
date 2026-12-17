@@ -7,7 +7,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QProgressDialog
 
 from gui import defaults
-from gui.truck_export import export_report
+from gui.truck_export import export_report, production_card
 from main import MainWindow
 from optimization.mixed import Placement
 from optimization.truck import LoadedPallet, TruckLayout, optimize_truck
@@ -115,7 +115,13 @@ def test_truck_export_after_calculation_and_reset(app, monkeypatch, tmp_path):
     wait_for_calculation(window)
     truck.calculate.click()
     wait_for_calculation(window)
-    assert truck.export.isEnabled()
+    assert truck.export.isEnabled() and truck.export_card.isEnabled()
+    monkeypatch.setattr("gui.pallet_export.QFileDialog.getExistingDirectory", lambda *args: str(tmp_path))
+    monkeypatch.setattr("gui.pallet_export.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
+    truck.export_card.click()
+    saved, = tmp_path.glob("*/*.png")
+    assert QImage(str(saved)).width() == 3508
+    assert "Осталось" not in production_card(window).project
     scenes = []
 
     def picture(plotter, scene):
@@ -138,7 +144,7 @@ def test_truck_export_after_calculation_and_reset(app, monkeypatch, tmp_path):
     assert path.is_file() and len(scenes) == 1
     assert scenes[0].bundle_count == 64
     truck.height.setValue(100)
-    assert not truck.export.isEnabled() and truck.result is None
+    assert not truck.export.isEnabled() and not truck.export_card.isEnabled() and truck.result is None
     window.close()
 
 
@@ -154,6 +160,10 @@ def test_mixed_report_uses_actual_loaded_numbers(app, monkeypatch, tmp_path):
     truck.calculate.click()
     wait_for_calculation(window)
     assert truck.result.numbers == (3,)
+    card = production_card(window)
+    assert card.pages[0].rows[0].cells[1] == "Сборная № 3"
+    assert f"На оставшихся паллетах коробок   {sum(p.boxes for p in truck.order_loads[:2])}" in card.project
+    assert not card.image(0).isNull()
     captured = []
 
     def picture(plotter, scene):
@@ -186,6 +196,9 @@ def test_quantity_controls_preview_truck_and_export(app, monkeypatch, tmp_path):
     truck.calculate.click()
     wait_for_calculation(window)
     assert truck.result.boxes == 1287 and len(truck.result.placements) == 2
+    rows = production_card(window).pages[0].rows
+    assert [r.cells[1] for r in rows] == ["Полная", "Неполная", "Итого"]
+    assert [r.cells[-1] for r in rows] == ["1280", "7", "1287"]
     captured = []
 
     def picture(plotter, scene):
@@ -679,3 +692,27 @@ def test_mixed_card_long_table(app):
     assert rows[-1][-2:] == ("32", "640")
     for index in range(len(doc.pages)):
         assert not doc.image(index, 100).isNull()
+
+
+def test_truck_card_many_types_and_scaled_gap(app):
+    from PySide6.QtCore import QRectF
+    from reports.data import TruckData
+    from reports.truck import floor_rectangles, truck_card
+    from optimization.rectangular import RectPlacement
+    from optimization.truck import LoadedPallet, TruckLayout
+
+    loads = tuple(LoadedPallet(800, 1200, 500+i, i+1) for i in range(32))
+    slots = tuple(RectPlacement(i % 16 * 820, i // 16 * 1220, 800, 1200, False) for i in range(32))
+    layout = TruckLayout(slots, 0, 528, 30720000, 92.2, numbers=tuple(range(1, 33)))
+    data = TruckData("Контроль", (13600, 2450, 2700), 20, layout,
+                     tuple(range(32)), tuple(range(32)), loads, None)
+    floor, rects = floor_rectangles(data, QRectF(0, 0, 1360, 300))
+    assert rects[0].bottomLeft() == floor.bottomLeft()
+    assert rects[1].left()-rects[0].right() == pytest.approx(2)
+    assert rects[0].top()-rects[16].bottom() == pytest.approx(2)
+    doc = truck_card(data, order_loads=loads, mixed=True)
+    assert len(doc.pages) > 1 and "Расстояние между паллетами   20 мм" in doc.project
+    rows = [r.cells for page in doc.pages for r in page.rows]
+    assert len(rows) == 33 and rows[-1][-1] == "528"
+    assert sum(int(row[-1]) for row in rows[:-1]) == 528
+    assert all(not doc.image(i).isNull() for i in range(len(doc.pages)))

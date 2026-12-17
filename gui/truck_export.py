@@ -11,16 +11,40 @@ from visualization.pallet_scene import mixed_scene
 from visualization.truck_report import compose_report, render_pallet, save_report
 
 
-def export_report(window, path, progress):
-    import pyvista as pv
-
+def selected_truck(window):
     truck = window.truck_page
     result = truck.result
     mixed = window.mixed_page if truck.mixed_source else None
     dimensions = truck.length.value(), truck.width.value(), truck.height.value()
-    report = truck_data(window.project.name, dimensions, truck.gap.value(), result,
-                        pallet=truck.loaded_pallet, pallets=mixed.pallets if mixed else None,
-                        loads=truck.order_loads, order=truck.box_order)
+    return truck_data(window.project.name, dimensions, truck.gap.value(), result,
+                      pallet=truck.loaded_pallet, pallets=mixed.pallets if mixed else None,
+                      loads=truck.order_loads, order=truck.box_order)
+
+
+def production_card(window):
+    from reports.truck import truck_card
+
+    truck = window.truck_page
+    return truck_card(selected_truck(window), order=truck.box_order, order_loads=truck.order_loads,
+                      mixed=truck.mixed_source)
+
+
+def card_dialog(window):
+    from gui.pallet_export import _sets_dialog, _save_set
+
+    def save(window, parent, progress):
+        doc = production_card(window)
+        return _save_set(parent, "Карта загрузки автомобиля", [("Кузов", doc)], progress)
+
+    _sets_dialog(window, "Папка для карты загрузки автомобиля", save)
+
+
+def export_report(window, path, progress):
+    import pyvista as pv
+
+    truck = window.truck_page
+    mixed = window.mixed_page if truck.mixed_source else None
+    report = selected_truck(window)
     sources, loads = report.sources, report.loads
     progress.setRange(0, len(sources)+1)
     progress.setValue(0)

@@ -67,7 +67,9 @@ class MainWindow(QMainWindow):
         self.pallet_page.manual_button.clicked.connect(lambda: self.edit_manual_layer())
         self.pallet_page.edit_variant.clicked.connect(lambda: self.edit_manual_layer(from_variant=True))
         self.truck_page.calculate.clicked.connect(self.calculate_truck)
+        from gui.truck_export import card_dialog
         self.truck_page.export.clicked.connect(self.export_truck)
+        self.truck_page.export_card.clicked.connect(lambda: card_dialog(self))
         self.pallet_page.export_card.clicked.connect(self.export_card)
         self.pallet_page.export_layers.clicked.connect(self.export_layers)
         self.pallet_page.variant_selector.currentIndexChanged.connect(self.select_pallet_variant)
