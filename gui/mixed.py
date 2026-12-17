@@ -20,6 +20,7 @@ from optimization.balance import Balance
 from optimization.mixed import pack, repeat_layer, repeat_current
 from optimization.truck import mixed_load
 from optimization.mixed_support import MaterialSupport
+from reports.data import mixed_composition
 from visualization.pallet_scene import mixed_color, mixed_scene
 from visualization.viewport import Viewport
 
@@ -381,9 +382,7 @@ class MixedPage(QWidget):
                 loads.append(mixed_load(project, pallet, control=control, prior_counts=counts))
                 per_pallet = Counter(pos.item for pos in pallet)
                 # The last short bundle can share the geometry of a full one.
-                boxes = {i: project.order[i].boxes_for(counts[i]+qty, project.auto_quantity)
-                         - project.order[i].boxes_for(counts[i], project.auto_quantity)
-                         for i, qty in per_pallet.items()}
+                boxes = mixed_composition(project, per_pallet, counts)
                 signature = Counter(pallet), boxes
                 if signature == previous:
                     ranges[-1] = (ranges[-1][0], number_in_order)

@@ -7,26 +7,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
 
 from visualization.pallet_scene import mixed_color
 from visualization.viewport import draw_pallet_scene
-
-
-def group_pallets(result, pallets=None, loads=None):
-    """Map truck slots to types. Truck rotation does not change the cargo."""
-    indices = {}
-    representatives = []
-    labels = []
-    for slot in range(len(result.placements)):
-        source = result.numbers[slot]-1 if result.numbers else 0
-        key = ()
-        if pallets is not None:
-            key = tuple(sorted((p.item, p.x, p.y, p.z, p.rotated, p.half_turned, p.flipped)
-                               for p in pallets[source]))
-        if loads:
-            key = (key, loads[source].boxes)
-        if key not in indices:
-            indices[key] = len(representatives)
-            representatives.append(source)
-        labels.append(indices[key])
-    return labels, representatives
+from reports.data import group_pallets
 
 
 def render_pallet(plotter, scene):
