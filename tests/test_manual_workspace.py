@@ -69,7 +69,7 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     assert len(layer.placements) == 1
     dialog.duplicate()
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(0, 0))
-    assert "пересекаются" in dialog.status.text()
+    assert "пересекаются" in dialog.warning.text()
     assert len(layer.placements) == 2
     dialog.duplicate()
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(600, 400))
@@ -89,8 +89,8 @@ def test_manual_editor_and_saved_results_reopen(tmp_path, monkeypatch):
     dialog.start_placement(False)
     QTest.mouseClick(canvas, Qt.MouseButton.LeftButton, pos=point(1200, 0))
     assert len(layer.placements) == 3
-    assert "За рабочей областью" in dialog.status.text()
-    assert "пересекаются" in dialog.status.text()
+    assert "За рабочей областью" in dialog.warning.text()
+    assert "пересекаются" in dialog.warning.text()
     assert not dialog.apply_button.isEnabled()
     dialog.accept()
     assert not dialog.result()
@@ -330,8 +330,8 @@ def test_mixed_manual_selected_pallet(monkeypatch):
         dialog.rotate()
         dialog.duplicate()
         dialog.place(-150, -150)
-        assert "свес" in dialog.status.text()
-        assert "Сверх заказа" in dialog.status.text()
+        assert "свес" in dialog.warning.text()
+        assert "Сверх заказа" in dialog.warning.text()
         assert not dialog.apply_button.isEnabled()
         dialog.remove()
         dialog.selected = 0
@@ -370,7 +370,7 @@ def test_manual_mixed_levels_and_drag():
     dialog.place(0, 0)
     assert not dialog.layer.warnings()
     dialog.finish_move(QPointF(300, 0))
-    assert "опора" in dialog.status.text()
+    assert "нет опоры" in dialog.warning.text()
     lower, upper = dialog.layer.positions()
     assert upper.z == lower.z + 120 and upper.item == 1
     assert lower.x == 0 and upper.x == 300

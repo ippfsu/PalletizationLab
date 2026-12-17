@@ -270,6 +270,12 @@ class ManualLayerDialog(QDialog):
         layout.addWidget(self.info)
         layout.addWidget(self.details)
         layout.addWidget(self.status)
+        self.warning = QLabel()
+        self.warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.warning.setWordWrap(True)
+        self.warning.setStyleSheet("color: #922b19; background: #fff0e6; padding: 6px; font-weight: 600;")
+        self.warning.hide()
+        layout.addWidget(self.warning)
         self.actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = self.actions.button(QDialogButtonBox.StandardButton.Ok)
@@ -371,7 +377,7 @@ class ManualLayerDialog(QDialog):
         for index in self.selection:
             p = self.layer.placements[index]
             self.layer.placements[index] = replace(p, x_mm=p.x_mm + dx, y_mm=p.y_mm + dy)
-        self.refresh_after_edit("Положение сохранено.")
+        self.refresh_after_edit("Положение изменено.")
 
     def locate_error(self):
         keys = sorted(self.report.invalid)
@@ -744,7 +750,7 @@ class ManualLayerDialog(QDialog):
             self.layer.placements.append(placement)
         else:
             self.layer.placements[index] = placement
-        self.refresh_after_edit("Положение сохранено.")
+        self.refresh_after_edit("Положение изменено.")
 
     def refresh_after_edit(self, message):
         bounds = [self.layer.envelope.bounds]
@@ -763,6 +769,33 @@ class ManualLayerDialog(QDialog):
                 self.view.fit_content()
         self.edit_message = message
         self.update_validation()
+
+    def update_warning(self, threshold, extra=()):
+        reasons = []
+        # The active level can be valid while a different one lost its support.
+        unsupported = [key for key, regions in self.report.regions.items()
+                       if any(kind == "support" for kind, _ in regions)]
+        if unsupported:
+            z, i = min(unsupported, key=self.report.contacts.get)
+            percent = self.report.contacts[z, i]
+            if isinstance(self.layer, ManualLayer):
+                number = 1 + round((z-self.layer.base_height_mm)/self.layer.bundle_height_mm)
+            else:
+                number = self.layer.levels().index(z) + 1
+            support = "нет опоры (0%)" if percent == 0 else f"опора {percent:.2f}%"
+            reasons.append(f"Слой {number} ({z:g} мм), пачка № {i+1} — {support}, требуется ≥ {threshold:g}%.")
+        for reason, keys in self.report.errors.items():
+            if reason == "Недостаточная опора":
+                continue
+            if keys:
+                z, i = keys[0]
+                reason += f" ({z:g} мм, пачка № {i+1})"
+            reasons.append(reason)
+        reasons.extend(extra)
+        message = "Применение заблокировано. " + " · ".join(reasons) if reasons else ""
+        self.warning.setText(message)
+        self.warning.setVisible(bool(message))
+        self.apply_button.setToolTip(message)
 
     def update_validation(self):
         report = self.layer.validate()
@@ -786,8 +819,9 @@ class ManualLayerDialog(QDialog):
                 self.single_level.setCurrentIndex(layer.z)
             self.copy_above.setEnabled(bool(layer.placements) and layer.z+1 < len(layer.groups))
         self.apply_button.setEnabled(not report.errors)
-        text = report.message() or self.edit_message
-        if report.minimum:
+        self.update_warning(layer.optimization.minimum_support_percent if layer.optimization else 95)
+        text = self.edit_message
+        if report.minimum and not report.errors:
             text += f"  Минимальная межслойная опора {report.minimum[0]:.2f}%."
         self.status.setText(text)
         self.redraw()

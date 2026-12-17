@@ -37,7 +37,7 @@ def test_hidden_collision_blocks_local_accept_but_not_clean_template():
     dialog.level.setCurrentIndex(1)
     dialog.apply_placement(Piece(0, 0), None)
     dialog.accept()
-    assert not dialog.result() and "пересекаются" in dialog.status.text()
+    assert not dialog.result() and "пересекаются" in dialog.warning.text()
     dialog.repeat.setChecked(True)
     assert dialog.apply_button.isEnabled()
     dialog.close()
@@ -133,4 +133,39 @@ def test_disabled_flip_can_be_reversed():
     assert not dialog.apply_button.isEnabled()
     dialog.flip_button.click()
     assert dialog.apply_button.isEnabled() and not dialog.flip_button.isEnabled()
+    dialog.close()
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_lower_edit_identifies_upper_layer_without_leaving_current_layer(mixed):
+    from gui.manual_layer_dialog import ManualLayerDialog
+    from models.manual_layer import ManualLayer, ManualPlacement
+
+    app = QApplication.instance() or QApplication([])
+    project = Project(order=[item(100, 100, 100, 2)])
+    project.optimization.minimum_support_percent = 93
+    if mixed:
+        dialog = MixedDialog(project, [])
+        dialog.repeat.setChecked(False)
+        dialog.apply_placement(Piece(0, 0), None)
+        dialog.copy_to(dialog.layer.z + 100)
+        dialog.level.setCurrentIndex(0)
+    else:
+        levels = [[ManualPlacement(0, 0)] for _ in range(2)]
+        dialog = ManualLayerDialog(ManualLayer(box(0, 0, 100, 100), project.pallet,
+                                   project.order[0].bundle, levels[0], levels=levels,
+                                   optimization=project.optimization))
+    first = dialog.layer.z
+    dialog.select_all()
+    dialog.translate_selection(10, 0)
+    assert not dialog.warning.isHidden() and not dialog.apply_button.isEnabled()
+    assert "Слой 2 (244 мм), пачка № 1" in dialog.warning.text()
+    assert "90.00%" in dialog.warning.text() and "93%" in dialog.warning.text()
+    dialog.translate_selection(90, 0)
+    assert "нет опоры" in dialog.warning.text() and dialog.layer.z == first
+    dialog.duplicate()
+    assert "Слой 2" in dialog.warning.text()
+    dialog.undo_button.click()
+    dialog.undo_button.click()
+    assert dialog.warning.isHidden() and dialog.apply_button.isEnabled()
     dialog.close()

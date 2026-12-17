@@ -119,15 +119,21 @@ class MixedDialog(ManualLayerDialog):
             over = excess(self.layer.project, counts)
             if over:
                 report.add("Сверх заказа: " + over)
-        if report.minimum:
+        if report.minimum and not report.errors:
             percent, height = report.minimum
             text += (f" Минимальная опора {percent:.2f}% на высоте {height:g} мм"
                      f" при требуемых {self.layer.project.optimization.minimum_support_percent:g}%.")
-        self.apply_button.setEnabled(not unbalanced and not conflict and not report.errors)
+        extra = []
+        if conflict:
+            extra.append("На паллете есть пачки из разных групп.")
+        if unbalanced:
+            extra.append("Выровняйте количество пачек в комплекте «Макс».")
+        self.apply_button.setEnabled(not extra and not report.errors)
+        self.update_warning(self.layer.project.optimization.minimum_support_percent, extra)
         self.apply_button.setText("Пересчитать весь заказ по слою" if repeat and self.repeat_order.isChecked()
                                   else "Повторить на текущей паллете" if repeat else "Применить к текущей паллете")
         self.repeat_note.setText(text)
-        self.status.setText(report.message() or self.edit_message)
+        self.status.setText(self.edit_message)
         self.redraw()
 
     def update_levels(self):
@@ -136,7 +142,7 @@ class MixedDialog(ManualLayerDialog):
             self.level.clear()
             for z in self.layer.levels():
                 count = len(self.layer.groups.get(z, []))
-                self.level.addItem(f"{z:g} мм · {count} шт.", z)
+                self.level.addItem(f"Слой {self.level.count()+1} · {z:g} мм · {count} шт.", z)
                 if z == self.layer.z:
                     self.level.setCurrentIndex(self.level.count()-1)
 
