@@ -1,6 +1,6 @@
 import pytest
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QFontMetricsF, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 from reports.layout import Document, _measure
@@ -57,7 +57,13 @@ def test_pagination_and_figure():
 
 
 def test_word_wrap_and_long_codes():
-    assert _measure("Короб с усиленным дном", 250, font())[1] == Qt.TextWordWrap
+    face = font()
+    words = "Короб с усиленным дном"
+    metrics = QFontMetricsF(face)
+    width = max(metrics.horizontalAdvance(word) for word in words.split()) + metrics.height()
+    height, wrap = _measure(words, width, face)
+    assert wrap == Qt.TextWordWrap
+    assert height > metrics.height() + 5
     assert _measure("Я"*100, 250, font())[1] == Qt.TextWrapAnywhere
     with pytest.raises(ValueError, match="Строка"):
         Document("Карта", "Проект", [("Код", 1)], [["А"*10000]])
