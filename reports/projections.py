@@ -52,7 +52,7 @@ class TopView:
         return QTransform(scale, 0, 0, scale, frame.center().x()-scale*center.x(),
                           frame.center().y()-scale*center.y())
 
-    def figure(self, elevation):
+    def figure(self, elevation, *, previous=False):
         """Return a Document drawing callback for the specified Z in millimetres."""
         if elevation not in self.layers:
             raise ValueError("Нет пачек на выбранной высоте.")
@@ -65,6 +65,14 @@ class TopView:
                 painter.setRenderHint(QPainter.Antialiasing)
                 painter.setTransform(transform, True)
                 painter.fillRect(self.deck, QColor("#f5f2eb"))
+                if previous:
+                    painter.setBrush(QColor("#dadde0"))
+                    painter.setPen(QPen(QColor("#899097"), 1.7/scale))
+                    for z in sorted(self.layers):
+                        if z >= elevation:
+                            break
+                        for pos, path in self.layers[z]:
+                            painter.drawPath(path.translated(pos.x, -pos.y))
                 painter.setPen(QPen(QColor(styles.INK), 2.5/scale))
                 for pos, path in self.layers[elevation]:
                     painter.setBrush(QColor(mixed_color(pos.item)).lighter(125))

@@ -343,7 +343,7 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     from gui.pallet_export import selected_mixed_card
     monkeypatch.setattr("gui.pallet_export.render_pallet",
                         lambda *args: QImage(32, 32, QImage.Format_RGB32))
-    assert restored.export_card.isEnabled()
+    assert restored.export_card.isEnabled() and restored.export_steps.isEnabled()
     card = selected_mixed_card(restored)
     assert "№ 2" in card.title and card.pages[0].rows[-1].cells[-2:] == ("1", "7")
     assert "неполная" in card.pages[0].rows[0].cells[1]
@@ -644,9 +644,20 @@ def test_mixed_card_selected_level_names_and_quantities(app, monkeypatch, tmp_pa
     monkeypatch.setattr("gui.pallet_export.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
     page.export_card.click()
     assert QImage(str(path)).height() == 3508
+    from gui.pallet_export import selected_mixed_data
+    from reports.steps import step_documents
+
+    steps = step_documents(selected_mixed_data(page), window.project)
+    assert [doc.pages[0].rows[-1].cells[-1] for _, doc in steps] == ["140", "20", "80", "73"]
+    assert len({doc.pages[0].figure_height for _, doc in steps}) == 1
+    assert steps[-1][1].pages[0].rows[0].cells[2].endswith("130")
+    monkeypatch.setattr("gui.pallet_export.QFileDialog.getExistingDirectory", lambda *args: str(tmp_path))
+    page.export_steps.click()
+    sheets = sorted(tmp_path.glob("*/*.png"))
+    assert len(sheets) == 4 and QImage(str(sheets[1])).height() == 3508
     assert page.view.full_scene is scene and page.view.layer_selector.value() == 2
     window.pallet_page.base_height.setValue(150)
-    assert not page.export_card.isEnabled()
+    assert not page.export_card.isEnabled() and not page.export_steps.isEnabled()
     with pytest.raises(ValueError):
         selected_mixed_card(page)
     window.close()

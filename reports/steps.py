@@ -1,0 +1,119 @@
+"""Top-down insertion in ascending order of bottom elevation."""
+from collections import Counter, defaultdict
+from dataclasses import replace
+from datetime import date
+
+from PySide6.QtGui import QColor
+from shapely import STRtree, affinity, box
+
+from geometry.manual_validation import Body, validate
+from geometry.orientation import orient
+from models.kits import incomplete, requirements
+from reports.dimensions import dimensioned_figure, mm
+from reports.labels import legend
+from reports.layout import Document
+from reports.projections import TopView
+from visualization.pallet_scene import mixed_color
+
+
+def installation(data, project):
+    """Earlier bottoms are at or below the target. An earlier prism blocking
+    descent would therefore also intersect the final volume at the target.
+    Checking final collisions suffices for vertical insertion without rotation.
+    """
+    length, width, base = data.base_mm
+    gap = data.overhang_limit_mm
+    deck = box(0, 0, length, width)
+    if min(length, width) + 2*gap <= 0 or not data.positions:
+        raise ValueError("Нет места для укладки.")
+    parts = {p.item: p for p in data.parts}
+    poses = list(data.positions)
+    bodies, shapes = [], {}
+    indices = defaultdict(list)
+    levels = Counter()
+    for i, pos in enumerate(poses):
+        part = parts[pos.item]
+        bundle = project.order[pos.item].bundle
+        if pos.flipped and (bundle.mode == "rectangular" or not bundle.mirror_enabled):
+            raise ValueError(f"Запрещён переворот позиции {pos.item+1}.")
+        key = pos.item, pos.angle, pos.flipped
+        if key not in shapes:
+            profile = part.profile
+            if profile is None:
+                if bundle.mode != "rectangular":
+                    raise ValueError("Нет контура DXF.")
+                profile = box(0, 0, part.length_mm, part.width_mm)
+            shapes[key] = orient(profile, pos.angle, pos.flipped)
+        material = affinity.translate(shapes[key], pos.x, pos.y)
+        if abs(pos.z-base) <= 1e-8 and material.intersection(deck).area <= 1e-8:
+            raise ValueError(f"Нет опоры на основание у позиции {pos.item+1}.")
+        bodies.append(Body((pos.z, levels[pos.z]), pos.z+pos.height_mm, material,
+                           bundle.mode == "dxf_bounds"))
+        levels[pos.z] += 1
+        indices[pos.item].append(i)
+
+    # Mixed results store totals only. Never shorten a load-bearing bundle.
+    tree = STRtree([b.material for b in bodies])
+    for part in data.parts:
+        if not part.short_boxes:
+            continue
+        for i in sorted(indices[part.item], key=lambda j: poses[j].z, reverse=True):
+            body = bodies[i]
+            if any(abs(poses[j].z-body.top) <= 1e-8 and
+                   body.material.intersection(bodies[j].material).area > 0
+                   for j in tree.query(body.material)):
+                continue
+            height = part.height_mm * part.short_boxes / part.per_bundle
+            poses[i] = replace(poses[i], height_mm=height)
+            body.top = poses[i].z + height
+            break
+        else:
+            raise ValueError(f"Нет места без нагрузки сверху для неполной пачки позиции {part.item+1}.")
+    report = validate(bodies, box(-gap, -gap, length+gap, width+gap), base,
+                      project.pallet.max_total_height_mm, project.optimization.minimum_support_percent)
+    if report.errors:
+        raise ValueError(report.message())
+    return replace(data, positions=tuple(poses))
+
+
+def step_documents(data, project):
+    data = installation(data, project)
+    view = TopView(data)
+    levels = data.levels
+    parts = {p.item: p for p in data.parts}
+    kits = incomplete(requirements(project), Counter(p.item for p in data.positions))
+    warning = "".join(f" Неполный комплект № {k}." for k in kits)
+    colors = {f"{i+1:02d}": QColor(mixed_color(i)).lighter(125) for i in parts}
+    docs = []
+    top = data.base_mm[2]
+    for n, z in enumerate(levels, 1):
+        layer = view.layers[z]
+        counts = Counter((p.item, p.height_mm) for p, _ in layer)
+        rows, total, short = [], 0, False
+        for (i, height), count in sorted(counts.items()):
+            part = parts[i]
+            reduced = height < part.height_mm
+            short |= reduced
+            per = part.short_boxes if reduced else part.per_bundle
+            name = part.name + (f" · комплект № {part.kit}" if part.kit else "")
+            size = " × ".join(map(mm, (part.length_mm, part.width_mm, height)))
+            rows.append((f"{i+1:02d}", name + (" · неполная" if reduced else ""),
+                         size, per, count, count*per))
+            total += count*per
+            top = max(top, z+height)
+        rows.append(("", "Добавить на шаге", "", "", len(layer), total))
+        subtitle = f"{data.project}\nОпустить сверху до отметки {mm(z)} мм от пола. Серым показано уже уложенное."
+        footer = f"{date.today():%d.%m.%Y}   ·   Передний край внизу   ·   Размеры в мм\n" + legend(layer)
+        if short:
+            footer += "\nШтриховка — выбранное место неполной пачки."
+        footer += "\nПроверена геометрия укладки. Прочность и устойчивость требуют отдельной проверки." + warning
+        doc = Document(f"Шаг {n} из {len(levels)}   /   Паллета № {data.number}", subtitle,
+                       [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
+                        ("Пачек", 1.5), ("Коробок", 1.9)], rows,
+                       figure=dimensioned_figure(view, z, step_height=top), min_figure=1000,
+                       row_colors=colors, aspect=0.95, orientation="portrait", footer=footer)
+        docs.append((f"Шаг {n}", doc))
+    height = min(doc.pages[0].figure_height for _, doc in docs)
+    for _, doc in docs:
+        doc.pages[0] = replace(doc.pages[0], figure_height=height)
+    return docs

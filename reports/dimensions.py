@@ -101,9 +101,9 @@ def _line(painter, frame, shape, value, name, direction):
     _label(painter, rect, f"{name}  {mm(value)}", color, True)
 
 
-def dimensioned_figure(view: TopView, elevation):
+def dimensioned_figure(view: TopView, elevation, *, step_height=None):
     """Document callback. Draw the selected level and the complete pallet height."""
-    draw = view.figure(elevation)
+    draw = view.figure(elevation, previous=step_height is not None)
     dims = measure(view, elevation)
 
     def paint(painter, rect):
@@ -143,6 +143,8 @@ def dimensioned_figure(view: TopView, elevation):
                     operation = "П " if flipped else ""
                     note = f"Весь слой — позиция {item+1:02d}   {operation}{angle}°"
                 else:
+                    if step_height is not None:
+                        raise ValueError(f"Не помещаются обозначения пачек на отметке {mm(elevation)} мм.")
                     note = f"Проверьте раскладку! Без обозначений — {missing}."
                 _label(painter, QRectF(x, y-62, w, 58), note, "#963710", True)
             painter.fillRect(QRectF(x, y, w, 120), QColor(styles.STRIPE))
@@ -154,6 +156,8 @@ def dimensioned_figure(view: TopView, elevation):
                 _label(painter, col.translated(0, 52), text, "#963710" if failed else styles.INK, True)
             _label(painter, QRectF(x, y+127, w, 60), dims.requirement, styles.INK)
             height = f"Высота с паллетой {mm(dims.total_height)} мм · основание {mm(dims.base_height)} мм"
+            if step_height is not None:
+                height = f"Высота после шага {mm(step_height)} мм · основание {mm(dims.base_height)} мм"
             _label(painter, QRectF(x, y+190, w, 60), height, styles.INK)
         finally:
             painter.restore()

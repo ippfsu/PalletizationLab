@@ -53,7 +53,7 @@ def _picture(scene):
         plotter.close()
 
 
-def selected_mixed_card(page):
+def selected_mixed_data(page):
     project = page.window.project
     scene = page.view.full_scene
     if not page.pallets or scene is None or inputs(project, mixed=True) != page.input_key:
@@ -63,6 +63,14 @@ def selected_mixed_card(page):
     if (data.boxes != page.loads[number-1].boxes or len(data.positions) != scene.bundle_count
             or data.levels != scene.elevations):
         raise ValueError("Состав не совпадает с расчётом. Пересчитайте сборный груз.")
+    return data
+
+
+def selected_mixed_card(page):
+    data = selected_mixed_data(page)
+    project = page.window.project
+    scene = page.view.full_scene
+    number = data.number
     counts = Counter(p.item for p in data.positions)
     warnings = [f"Неполный комплект № {kit}." for kit in incomplete(requirements(project), counts)]
     contact = page.contacts[number-1]
@@ -128,7 +136,22 @@ def _save_set(parent, base, documents, progress):
 
 
 def layers_dialog(window):
-    parent = QFileDialog.getExistingDirectory(window, "Папка для послойных схем")
+    _sets_dialog(window, "Папка для послойных схем", save_layers)
+
+
+def steps_dialog(page):
+    from reports.steps import step_documents
+
+    def save(window, parent, progress):
+        data = selected_mixed_data(page)
+        docs = step_documents(data, window.project)
+        return _save_set(parent, f"Паллета {data.number} — шаги укладки", docs, progress)
+
+    _sets_dialog(page.window, "Папка для шагов укладки", save)
+
+
+def _sets_dialog(window, title, save):
+    parent = QFileDialog.getExistingDirectory(window, title)
     if not parent:
         return
     progress = QProgressDialog("Подготовка схем", "Отмена", 0, 0, window)
@@ -136,7 +159,7 @@ def layers_dialog(window):
     progress.setAutoReset(False)
     progress.setMinimumDuration(0)
     try:
-        path = save_layers(window, Path(parent), progress)
+        path = save(window, Path(parent), progress)
         window.statusBar().showMessage(f"Схемы сохранены: {path}" if path else "Экспорт отменён.")
     except Exception as exc:
         QMessageBox.warning(window, "Не удалось сохранить схемы", str(exc))
