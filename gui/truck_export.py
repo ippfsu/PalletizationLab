@@ -40,7 +40,8 @@ def export_report(window, path, progress):
                 scene = window.pallet_page.viewport.full_scene
             return render_pallet(plotter, scene)
 
-        image = compose_report(window.project.name, dimensions, result, labels, loads, picture)
+        image = compose_report(window.project.name, dimensions, result, labels, loads, picture,
+                               gap_mm=truck.gap.value())
         if not progress.wasCanceled():
             save_report(image, path)
             window.statusBar().showMessage(f"Схема загрузки сохранена: {path}")

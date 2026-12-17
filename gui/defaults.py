@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 
 from geometry.dxf_importer import import_dxf
 from gui.dxf_preview_dialog import DxfPreviewDialog
-from gui.workspace import ALTERNATE_TIP, LOSS_TIP, BoxQuantity, layer_modes, NoWheelComboBox, NoWheelSpinBox, number
+from gui.workspace import ALTERNATE_TIP, LOSS_TIP, BoxQuantity, layer_modes, NoWheelComboBox, NoWheelSpinBox, number, truck_gap
 from models.project import Project
 
 
@@ -150,6 +150,7 @@ class DefaultsDialog(QDialog):
         field("truck.length_mm", "Длина")
         field("truck.width_mm", "Ширина")
         field("truck.height_mm", "Высота")
+        field("truck.gap_mm", "Расстояние между паллетами", truck_gap())
         field("truck.pallet_count", "Паллет при автоподборе смешанного заказа", integer(1, 1000))
         buttons = QDialogButtonBox()
         buttons.addButton("Заводские значения", QDialogButtonBox.ResetRole).clicked.connect(

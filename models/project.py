@@ -62,6 +62,7 @@ class TruckSettings:
     width_mm: float = 2450.0
     height_mm: float = 2700.0
     pallet_count: int = 33
+    gap_mm: float = 0.0
 
 
 @dataclass

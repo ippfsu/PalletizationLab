@@ -35,6 +35,7 @@ def test_defaults_restart_new_project_and_reset(app, monkeypatch):
         dialog.fields["optimization.objective"].setCurrentIndex(1)
         dialog.fields["optimization.time_limit_seconds"].setValue(25)
         dialog.fields["truck.width_mm"].setValue(2300)
+        dialog.fields["truck.gap_mm"].setValue(12.5)
         dialog.fields["mixed.quantity"].setValue(7)
         dialog.fields["auto_quantity"].setChecked(True)
         dialog.accept()
@@ -56,6 +57,7 @@ def test_defaults_restart_new_project_and_reset(app, monkeypatch):
     assert other.pallet_page.objective.currentData() == "max_density"
     assert other.pallet_page.time_limit.value() == 25
     assert other.truck_page.width.value() == 2300
+    assert other.truck_page.gap.value() == 12.5
     assert other.mixed_page.auto.isChecked()
     other.mixed_page.add()
     assert other.project.order[0].quantity == 7
@@ -508,3 +510,20 @@ def test_truck_export_preserves_short_bundle_above_unequal_layers(app, monkeypat
     top = scene.batches[-1]
     assert top.origins[:, 2].tolist() == [544]
     assert max(pt[2] for pt in top.mesh[0]) == 30
+
+
+def test_gap_box_order_and_invalidation(app):
+    window = MainWindow()
+    truck = window.truck_page
+    truck.length.setValue(2400)
+    truck.width.setValue(800)
+    truck.gap.setValue(20)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    truck.calculate.click()
+    wait_for_calculation(window)
+    assert len(truck.result.placements) == 1
+    assert window.project.truck.gap_mm == 20
+    truck.gap.setValue(0)
+    assert truck.result is None and not truck.export.isEnabled()
+    window.close()

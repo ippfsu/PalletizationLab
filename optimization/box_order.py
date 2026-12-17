@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from math import floor
 
-from optimization.truck import LoadedPallet, TruckLayout, optimize_truck
+from optimization.truck import LoadedPallet, TruckLayout, optimize_truck, check_gap
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,7 @@ class BoxOrder:
         return replace(self, template=self.load(capacity))
 
 
-def load_boxes(*, order, length_mm, width_mm, height_mm, control):
+def load_boxes(*, order, length_mm, width_mm, height_mm, control, gap_mm=0.0):
     plan = order.for_height(height_mm)
     if plan is None:
         if order.quantity and order.last.height_mm <= height_mm and order.pallet_count == 1:
@@ -59,12 +59,14 @@ def load_boxes(*, order, length_mm, width_mm, height_mm, control):
             return TruckLayout((), order.pallet_count, 0, 0, 0, "Паллета с грузом выше кузова.")
     pallet = plan.template
     # The floor area bounds the number of placements without an arbitrary order cap.
-    upper = floor(length_mm*width_mm/(pallet.length_mm*pallet.width_mm) + 1e-9)
+    check_gap(gap_mm)
+    upper = floor((length_mm + gap_mm)*(width_mm + gap_mm) /
+                  ((pallet.length_mm + gap_mm)*(pallet.width_mm + gap_mm)) + 1e-9)
     count = min(plan.pallet_count, upper) if plan.quantity else upper
     if count > 25000:
         raise ValueError("Проверьте размеры кузова и паллеты. Возможны более 25 000 мест.")
     result = optimize_truck(length_mm=length_mm, width_mm=width_mm, height_mm=height_mm,
-                            count=max(1, count), pallet=pallet, order_count=True, control=control)
+                            count=max(1, count), pallet=pallet, order_count=True, control=control, gap_mm=gap_mm)
     boxes = min(plan.quantity, result.boxes) if plan.quantity else result.boxes
     remaining = max(0, plan.pallet_count-len(result.placements))
     return replace(result, boxes=boxes, remaining=remaining)

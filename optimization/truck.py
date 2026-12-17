@@ -1,6 +1,6 @@
 """Floor loading for uniform pallets and mixed orders."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import floor, isfinite
 
 from optimization.search_control import SearchControl, SearchStopped
@@ -64,13 +64,43 @@ def _mixed_rows(length, width, pallet, limit, *, transpose):
     return placements
 
 
+def check_gap(gap):
+    if not isfinite(gap) or gap < 0:
+        raise ValueError("Расстояние между паллетами должно быть неотрицательным.")
+
+
+def _padded(load, gap):
+    return replace(load, length_mm=load.length_mm + gap, width_mm=load.width_mm + gap)
+
+
+def _physical(layout, loads, length, width):
+    """Remove virtual strips. Use source sizes to avoid rounding actual dimensions."""
+    placements = []
+    for i, rect in enumerate(layout.placements):
+        load = loads[layout.numbers[i]-1 if layout.numbers else 0]
+        a, b = load.length_mm, load.width_mm
+        if rect.rotated:
+            a, b = b, a
+        placements.append(replace(rect, length_mm=a, width_mm=b))
+    area = sum(r.length_mm * r.width_mm for r in placements)
+    return replace(layout, placements=tuple(placements), area_mm2=area,
+                   fill_percent=min(100, 100 * area / (length * width)))
+
+
 def optimize_truck(*, length_mm, width_mm, height_mm, count, pallet: LoadedPallet,
-                   control: SearchControl | None = None, order_count=False) -> TruckLayout:
+                   control: SearchControl | None = None, order_count=False, gap_mm=0.0) -> TruckLayout:
     sizes = (length_mm, width_mm, height_mm, pallet.length_mm, pallet.width_mm, pallet.height_mm)
     if any(not isfinite(value) or value <= 0 for value in sizes):
         raise ValueError("Размеры кузова и загруженной паллеты должны быть положительными.")
     if not isinstance(count, int) or (count < 1 or (not order_count and count > 1000)):
         raise ValueError("Укажите от 1 до 1000 паллет.")
+    check_gap(gap_mm)
+    if gap_mm:
+        # Extend the floor too, so no clearance is charged at the walls.
+        layout = optimize_truck(length_mm=length_mm + gap_mm, width_mm=width_mm + gap_mm,
+                                height_mm=height_mm, count=count, pallet=_padded(pallet, gap_mm),
+                                control=control, order_count=order_count)
+        return _physical(layout, (pallet,), length_mm, width_mm)
     if pallet.height_mm > height_mm + 1e-8:
         return TruckLayout((), count, 0, 0.0, 0.0, "Загруженная паллета выше кузова.")
 
@@ -134,10 +164,17 @@ def mixed_load(project, placements, *, control, prior_counts=None):
     return LoadedPallet(right-left, back-front, top, boxes)
 
 
-def optimize_order_truck(*, length_mm, width_mm, height_mm, loads, control):
+def optimize_order_truck(*, length_mm, width_mm, height_mm, loads, control, gap_mm=0.0):
     """Load actual order pallets, including partly filled ones, at most once."""
     if any(not isfinite(d) or d <= 0 for d in (length_mm, width_mm, height_mm)):
         raise ValueError("Размеры кузова должны быть положительными.")
+    check_gap(gap_mm)
+    if gap_mm:
+        loads = tuple(loads)
+        layout = optimize_order_truck(length_mm=length_mm + gap_mm, width_mm=width_mm + gap_mm,
+                                      height_mm=height_mm, loads=[_padded(p, gap_mm) for p in loads],
+                                      control=control)
+        return _physical(layout, loads, length_mm, width_mm)
     eligible = []
     for number, load in enumerate(loads, 1):
         control.checkpoint()

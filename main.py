@@ -724,7 +724,8 @@ class MainWindow(QMainWindow):
             return
         self.truck_page.write_project(self.project)
         truck = self.project.truck
-        dimensions = dict(length_mm=truck.length_mm, width_mm=truck.width_mm, height_mm=truck.height_mm)
+        dimensions = dict(length_mm=truck.length_mm, width_mm=truck.width_mm, height_mm=truck.height_mm,
+                          gap_mm=truck.gap_mm)
         if self.truck_page.box_order:
             calculate = partial(load_boxes, order=self.truck_page.box_order, **dimensions)
         elif self.truck_page.order_loads:

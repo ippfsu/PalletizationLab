@@ -47,6 +47,14 @@ def number(value: float, maximum: float = 100000.0) -> QDoubleSpinBox:
     return widget
 
 
+def truck_gap():
+    widget = number(1)
+    widget.setMinimum(0)
+    widget.setValue(0)
+    widget.setToolTip("Минимальный зазор между габаритами загруженных паллет. У стенок зазор не добавляется.")
+    return widget
+
+
 LOSS_TIP = ("Если включено, программа может выбрать меньше пачек на паллете ради лучшей "
             "перевязки. Для полного заказа может потребоваться больше паллет. "
             "В режиме вертикальных стопок опция не применяется.")
@@ -363,7 +371,11 @@ class TruckWorkspace(QWidget):
         self.truck_form = form
         self.pallet_count = NoWheelSpinBox(); self.pallet_count.setRange(1, 1000); self.pallet_count.setValue(33)
         form.addRow("Длина", self.length); form.addRow("Ширина", self.width)
-        form.addRow("Высота", self.height); form.addRow("Паллет к загрузке", self.pallet_count)
+        form.addRow("Высота", self.height)
+        self.gap = truck_gap()
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.addRow("Расстояние между паллетами", self.gap)
+        form.addRow("Паллет к загрузке", self.pallet_count)
         layout.addWidget(group)
         self.calculate = QPushButton("Рассчитать загрузку")
         self.calculate.setObjectName("primaryButton")
@@ -387,7 +399,7 @@ class TruckWorkspace(QWidget):
         splitter.addWidget(panel_scroll); splitter.addWidget(scene); splitter.setSizes([360, 900])
 
         self.loaded_pallet = None
-        for field in (self.length, self.width, self.height, self.pallet_count):
+        for field in (self.length, self.width, self.height, self.gap, self.pallet_count):
             field.valueChanged.connect(self.clear_result)
         self.set_loaded_pallet(None)
 
@@ -448,11 +460,13 @@ class TruckWorkspace(QWidget):
         self.length.setValue(project.truck.length_mm)
         self.width.setValue(project.truck.width_mm)
         self.height.setValue(project.truck.height_mm)
+        self.gap.setValue(project.truck.gap_mm)
         self.pallet_count.setValue(project.truck.pallet_count)
 
     def write_project(self, project):
         project.truck.length_mm = self.length.value()
         project.truck.width_mm = self.width.value()
         project.truck.height_mm = self.height.value()
+        project.truck.gap_mm = self.gap.value()
         project.truck.pallet_count = self.pallet_count.value()
         return project

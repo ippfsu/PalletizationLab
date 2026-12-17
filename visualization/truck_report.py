@@ -43,7 +43,7 @@ def render_pallet(plotter, scene):
                   pixels.shape[1]*3, QImage.Format_RGB888).copy()
 
 
-def compose_report(name, dimensions, result, labels, loads, picture):
+def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0):
     length, width, height = dimensions
     count = len(loads)
     if not count:
@@ -84,6 +84,8 @@ def compose_report(name, dimensions, result, labels, loads, picture):
                    f"Паллет {len(labels)}       Коробок {result.boxes}       "
                    f"Занято на полу {result.fill_percent:.1f} %       Осталось паллет {result.remaining}")
         text(QRectF(margin, 104, span, 46), summary, 29, color=muted)
+        if gap_mm:
+            text(QRectF(margin, 147, span, 34), f"Расстояние между паллетами: {gap_mm:g} мм", 24, color=muted)
         floor = QRectF(x0, y0, floor_width, floor_height)
         painter.fillRect(floor, QColor("#edf2f6"))
         for pos, index in zip(result.placements, labels):

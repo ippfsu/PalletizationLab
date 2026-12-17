@@ -110,7 +110,10 @@ def truck_key(project, mixed):
         source = project.results["mixed"]["checksum"]
     else:
         source = (project.results["single_v1"], project.box_quantity)
-    return digest(mixed, source, asdict(project.truck))
+    settings = asdict(project.truck)
+    if settings["gap_mm"] == 0:  # Keep signatures of pre-gap projects valid.
+        del settings["gap_mm"]
+    return digest(mixed, source, settings)
 
 
 def capture(window):
