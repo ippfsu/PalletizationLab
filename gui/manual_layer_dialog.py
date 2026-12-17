@@ -7,7 +7,7 @@ from PySide6.QtCore import QRect, QRectF, Qt, QSignalBlocker
 from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox,
+    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox, QSizePolicy, QStackedLayout,
 )
 
 from shapely import STRtree, affinity, box, shortest_line, get_parts
@@ -26,6 +26,32 @@ def outline_path(shape):
             path.lineTo(x, -y)
         path.closeSubpath()
     return path
+
+
+class InfoLabel(QLabel):
+    """Keep the viewport size independent of text length."""
+
+    def __init__(self, lines=2, padding=0):
+        super().__init__()
+        self.lines = lines
+        self.padding = padding
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(policy)
+        self.update_height()
+
+    def update_height(self):
+        self.setFixedHeight(self.lines * self.fontMetrics().lineSpacing() + self.padding + 2)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == event.Type.FontChange:
+            self.update_height()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
 
 
 class LayerView(QGraphicsView):
@@ -202,6 +228,7 @@ class ManualLayerDialog(QDialog):
             buttons.addWidget(button)
         self.view = LayerView(self)
         self.zoom_label = QLabel("100%")
+        self.zoom_label.setFixedWidth(self.zoom_label.fontMetrics().horizontalAdvance("6400%") + 6)
         buttons.addWidget(self.zoom_label)
         fit = QPushButton("Вся схема")
         fit.setToolTip("Показать всю схему (Home)")
@@ -260,22 +287,22 @@ class ManualLayerDialog(QDialog):
         contact.addWidget(self.block_button)
         for key in ("Ctrl+A", "Ctrl+Ф"):
             QShortcut(key, self, activated=self.select_all)
-        self.details = QLabel()
-        self.details.setWordWrap(True)
-        self.info = QLabel()
-        self.info.setWordWrap(True)
-        self.status = QLabel("Выберите пачку и перетащите её мышью.")
+        self.details = InfoLabel()
+        self.info = InfoLabel()
+        self.status = InfoLabel(1)
         self.status.setObjectName("layoutStatus")
-        self.status.setWordWrap(True)
         layout.addWidget(self.info)
         layout.addWidget(self.details)
         layout.addWidget(self.status)
-        self.warning = QLabel()
-        self.warning.setTextFormat(Qt.TextFormat.PlainText)
-        self.warning.setWordWrap(True)
+        self.warning = InfoLabel(padding=12)
         self.warning.setStyleSheet("color: #922b19; background: #fff0e6; padding: 6px; font-weight: 600;")
-        self.warning.hide()
-        layout.addWidget(self.warning)
+        self.validation_row = QStackedLayout()
+        valid = InfoLabel(padding=12)
+        valid.setStyleSheet("color: #176345; background: #e6f4eb; padding: 6px;")
+        valid.setText("Проверка пройдена. Раскладку можно применить.")
+        self.validation_row.addWidget(valid)
+        self.validation_row.addWidget(self.warning)
+        layout.addLayout(self.validation_row)
         self.actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = self.actions.button(QDialogButtonBox.StandardButton.Ok)
@@ -295,6 +322,8 @@ class ManualLayerDialog(QDialog):
         self.split_button = QPushButton("Редактировать уровни отдельно")
         self.split_button.clicked.connect(self.split_levels)
         self.single_level = QComboBox()
+        self.single_level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.single_level.setMinimumContentsLength(19)
         self.single_level.currentIndexChanged.connect(self.change_single_level)
         self.repeat_single = QPushButton("Повторять выбранный слой")
         self.repeat_single.setToolTip("Заменить все уровни копиями выбранного слоя от настила")
@@ -392,6 +421,7 @@ class ManualLayerDialog(QDialog):
                 self.level.setCurrentIndex(self.level.findData(z))
         self.selected = index
         self.redraw()
+        self.view.auto_fit = False
         self.view.centerOn(self.items_by_index[index])
 
     def upper_shapes(self):
@@ -419,8 +449,11 @@ class ManualLayerDialog(QDialog):
             text += f" · {label} {region.area:.3f} мм²"
         return text
 
-    def redraw(self):
+    def rebuild_background(self):
         self.items_by_index = {}
+        self.drawn_placements = ()
+        self.drawn_regions = {}
+        self.drawn_styles = {}
         self.guides = []
         self.snap_bounds = []
         self.zones = []
@@ -434,21 +467,72 @@ class ManualLayerDialog(QDialog):
         pen.setCosmetic(True)
         scene.addPath(outline_path(self.layer.pallet), pen, QBrush(QColor("#eedec9")))
         self.draw_context(scene)
-        for index, placement in enumerate(self.layer.placements):
-            selected = index in self.selection
-            color = self.fill_color(placement, selected)
-            pen = QPen(QColor("#005cb5"), 2) if selected else QPen(QColor("#36516d"))
-            if index in self.invalid:
-                pen = QPen(QColor("#bc1929"), 3)
+        if self.above.isChecked():
+            pen = QPen(QColor("#796097"), 1, Qt.PenStyle.DashLine)
             pen.setCosmetic(True)
-            shape = self.layer.profile(placement)
-            self.snap_bounds.append(shape.bounds)
-            self.zones.append(self.zone(placement, shape))
-            item = scene.addPath(outline_path(shape), pen, QBrush(QColor(color)))
-            self.items_by_index[index] = item
-            item.setData(0, index)
-            item.setZValue(2 if selected else 1)
-            for kind, region in self.report.regions.get((self.report_z, index), ()):
+            for shape in self.upper_shapes():
+                scene.addPath(outline_path(shape), pen).setZValue(3)
+        for _ in range(2):
+            guide = scene.addLine(0, 0, 0, 0, QPen(QColor("#078263"), 0, Qt.PenStyle.DashLine))
+            guide.setZValue(4)
+            guide.hide()
+            self.guides.append(guide)
+
+    def redraw(self):
+        background = (self.layer.z, self.above.isChecked(), getattr(self.layer, "independent", None))
+        rebuild = getattr(self, "background_key", None) != background
+        if rebuild:
+            self.rebuild_background()
+            self.background_key = background
+        scene = self.view.scene()
+        for guide in self.guides:
+            guide.hide()
+        placements = tuple(self.layer.placements)
+        changed = rebuild or placements != self.drawn_placements
+        if changed:
+            old_bounds, old_zones = self.snap_bounds, self.zones
+            self.snap_bounds = []
+            self.zones = []
+            for i in range(len(placements), len(self.drawn_placements)):
+                scene.removeItem(self.items_by_index.pop(i))
+                self.drawn_styles.pop(i, None)
+                self.drawn_regions.pop(i, None)
+        for index, placement in enumerate(placements):
+            item = self.items_by_index.get(index)
+            if item is None or self.drawn_placements[index] != placement:
+                shape = self.layer.profile(placement)
+                if item is None:
+                    item = scene.addPath(outline_path(shape))
+                    self.items_by_index[index] = item
+                    item.setData(0, index)
+                else:
+                    item.setPath(outline_path(shape))
+                self.snap_bounds.append(shape.bounds)
+                self.zones.append(self.zone(placement, shape))
+            elif changed:
+                self.snap_bounds.append(old_bounds[index])
+                self.zones.append(old_zones[index])
+            if not item.pos().isNull():
+                item.setPos(0, 0)
+            selected = index in self.selection
+            style = (selected, index in self.invalid, getattr(placement, "item", None))
+            if self.drawn_styles.get(index) != style:
+                pen = QPen(QColor("#005cb5"), 2) if selected else QPen(QColor("#36516d"))
+                if index in self.invalid:
+                    pen = QPen(QColor("#bc1929"), 3)
+                pen.setCosmetic(True)
+                item.setPen(pen)
+                item.setBrush(QBrush(QColor(self.fill_color(placement, selected))))
+                item.setZValue(2 if selected else 1)
+                self.drawn_styles[index] = style
+            regions = self.report.regions.get((self.report_z, index), ())
+            if self.drawn_regions.get(index, ()) == regions:
+                continue
+            self.drawn_regions[index] = regions
+            for child in item.childItems():
+                child.setParentItem(None)
+                scene.removeItem(child)
+            for kind, region in regions:
                 for part in get_parts(region):
                     if part.geom_type != "Polygon" or part.is_empty:
                         continue
@@ -457,20 +541,13 @@ class ManualLayerDialog(QDialog):
                                           QBrush(QColor(color), Qt.BrushStyle.BDiagPattern))
                     hatch.setParentItem(item)
                     hatch.setData(0, index)
-        if self.above.isChecked():
-            pen = QPen(QColor("#796097"), 1, Qt.PenStyle.DashLine)
-            pen.setCosmetic(True)
-            for shape in self.upper_shapes():
-                scene.addPath(outline_path(shape), pen).setZValue(3)
+        if changed:
+            self.drawn_placements = placements
+            self.spatial_index = STRtree(self.zones)
+            self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
+            self.snap_bounds.extend(self.context_bounds())
+            self.update_content_bounds()
         self.locate.setEnabled(bool(self.report.invalid))
-        for _ in range(2):
-            guide = scene.addLine(0, 0, 0, 0, QPen(QColor("#078263"), 0, Qt.PenStyle.DashLine))
-            guide.setZValue(4)
-            guide.hide()
-            self.guides.append(guide)
-        self.spatial_index = STRtree(self.zones)
-        self.snap_bounds.extend((self.layer.pallet.bounds, self.layer.envelope.bounds))
-        self.snap_bounds.extend(self.context_bounds())
         for button in self.contact_buttons:
             button.setEnabled(bool(self.selection))
         self.show_coordinates()
@@ -490,7 +567,8 @@ class ManualLayerDialog(QDialog):
             self.info.setText(self.info.text() + f" · Слой {x1-x0:.2f} × {y1-y0:.2f} мм"
                               f" · Свес слева / справа / спереди / сзади {edges} мм")
         self.details.setText(self.describe_selection())
-        self.details.setVisible(bool(self.details.text()))
+        if not self.details.text():
+            self.details.setText("Выберите пачку для просмотра её параметров.")
         if self.selection and len(self.selection) != len(self.layer.placements):
             x, y, right, top = self.selection_bounds()
             self.info.setText(self.info.text() + f"  ·  Выделение {right-x:.3f} × {top-y:.3f} мм")
@@ -752,21 +830,28 @@ class ManualLayerDialog(QDialog):
             self.layer.placements[index] = placement
         self.refresh_after_edit("Положение изменено.")
 
-    def refresh_after_edit(self, message):
-        bounds = [self.layer.envelope.bounds]
-        bounds.extend(self.layer.profile(p).bounds for p in self.layer.placements)
+    def update_content_bounds(self):
+        bounds = self.snap_bounds[:len(self.layer.placements)] + [self.layer.envelope.bounds]
         x0 = min(b[0] for b in bounds)
         y0 = min(b[1] for b in bounds)
         x1 = max(b[2] for b in bounds)
         y1 = max(b[3] for b in bounds)
         padding = max(x1 - x0, y1 - y0) * 0.06
         rect = QRectF(x0 - padding, -y1 - padding, x1 - x0 + 2 * padding, y1 - y0 + 2 * padding)
-        if rect != self.view.content:
-            self.view.content = rect
-            margin = max(rect.width(), rect.height()) * 5
-            self.view.setSceneRect(rect.adjusted(-margin, -margin, margin, margin))
-            if self.view.auto_fit:
-                self.view.fit_content()
+        # Home always fits the latest content. Only grow the scrollable range:
+        # shrinking it during an edit would clamp a manually panned view.
+        initial = self.view.content.isEmpty()
+        self.view.content = rect
+        # Leave room to centre even a distant error at the minimum zoom.
+        span = max(rect.width(), rect.height())
+        if initial or not self.view.sceneRect().contains(rect.adjusted(-span, -span, span, span)):
+            margin = span * 32
+            extent = rect.adjusted(-margin, -margin, margin, margin)
+            self.view.setSceneRect(extent if initial else self.view.sceneRect().united(extent))
+        if initial:
+            self.view.fit_content()
+
+    def refresh_after_edit(self, message):
         self.edit_message = message
         self.update_validation()
 
@@ -794,7 +879,7 @@ class ManualLayerDialog(QDialog):
         reasons.extend(extra)
         message = "Применение заблокировано. " + " · ".join(reasons) if reasons else ""
         self.warning.setText(message)
-        self.warning.setVisible(bool(message))
+        self.validation_row.setCurrentIndex(1 if message else 0)
         self.apply_button.setToolTip(message)
 
     def update_validation(self):
@@ -803,12 +888,15 @@ class ManualLayerDialog(QDialog):
         z = round(layer.base_height_mm + layer.z*layer.bundle_height_mm, 9)
         self.report, self.report_z = report, z
         self.invalid = {i for level, i in report.invalid if level == z}
-        self.split_button.setVisible(not layer.independent)
-        self.single_level.setVisible(layer.independent)
-        self.repeat_single.setVisible(layer.independent)
-        self.repeat_single.setEnabled(bool(layer.placements))
-        self.copy_above.setVisible(layer.independent)
-        if layer.independent:
+        self.split_button.setEnabled(not layer.independent)
+        self.single_level.setEnabled(layer.independent)
+        self.repeat_single.setEnabled(layer.independent and bool(layer.placements))
+        if not layer.independent:
+            self.copy_above.setEnabled(False)
+            with QSignalBlocker(self.single_level):
+                self.single_level.clear()
+                self.single_level.addItem("Единый шаблон")
+        else:
             if len(layer.groups) < layer.fitting_layers and layer.groups[-1]:
                 layer.groups.append([])
             with QSignalBlocker(self.single_level):

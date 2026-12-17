@@ -7,7 +7,7 @@ from PySide6.QtGui import QBrush, QColor, QPen
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QInputDialog
 
 from geometry.manual_validation import collision_zone
-from gui.manual_layer_dialog import ManualLayerDialog, outline_path
+from gui.manual_layer_dialog import InfoLabel, ManualLayerDialog, outline_path
 from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, Piece, excess
 from visualization.pallet_scene import mixed_color
@@ -33,8 +33,7 @@ class MixedDialog(ManualLayerDialog):
         self.repeat_order.setChecked(True)
         self.repeat_order.setToolTip("Пересчитать весь заказ по выбранному слою.")
         self.layout().insertWidget(2, self.repeat)
-        self.repeat_note = QLabel()
-        self.repeat_note.setWordWrap(True)
+        self.repeat_note = InfoLabel()
         self.layout().insertWidget(3, self.repeat_order)
         self.layout().insertWidget(4, self.repeat_note)
         self.repeat.toggled.connect(self.limit_repeat)
@@ -42,6 +41,8 @@ class MixedDialog(ManualLayerDialog):
         self.repeat.toggled.connect(self.update_note)
         self.types = QComboBox()
         self.level = QComboBox()
+        self.level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.level.setMinimumContentsLength(22)
         for i, row in enumerate(project.order):
             b = row.bundle
             self.types.addItem(f"{i+1}. {row.name} · гр. {row.group} · {b.box_length_mm:g} × "
