@@ -707,6 +707,14 @@ class ManualLayerDialog(QDialog):
 
         x, y = nearest(x0, xs), nearest(y0, ys)
         if skip is not None and len(self.selection) > 1:
+            # A guide for the dragged piece may push another piece past the limit.
+            anchor = self.layer.placements[skip]
+            xmin, ymin, xmax, ymax = self.selection_bounds()
+            west, south, east, north = self.layer.envelope.bounds
+            if not west - xmin <= x - anchor.x_mm <= east - xmax:
+                x = x0
+            if not south - ymin <= y - anchor.y_mm <= north - ymax:
+                y = y0
             return replace(placement, x_mm=x, y_mm=y)
         padding = tolerance * 2
         region = box(x0-padding, y0-padding, x0+width+padding, y0+height+padding)

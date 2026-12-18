@@ -1,6 +1,6 @@
 import pytest
 from shapely import Polygon, affinity, box
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtWidgets import QApplication
 
 from geometry.manual_contact import first_contact
@@ -52,4 +52,25 @@ def test_group_contact_undo_and_free_movement():
     free = ManualPlacement(.003, 40)
     assert dialog.snap(free, modifiers=Qt.KeyboardModifier.AltModifier) == free
     assert dialog.snap(free).x_mm == 0
+    dialog.close()
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_group_snap_respects_inset_of_outermost_piece(axis):
+    app = QApplication.instance() or QApplication([])
+
+    def piece(a, b):
+        return ManualPlacement(a, b) if axis == "x" else ManualPlacement(b, a)
+
+    model = layer(box(0, 0, 20, 20), [piece(60, 10), piece(60.5, 50)], overhang=-5)
+    dialog = ManualLayerDialog(model)
+    dialog.select_all()
+    dialog.view.resetTransform()
+    # The leading piece is close to 75, but the second extends 0.5 mm further.
+    delta = QPointF(14.5, 4.5) if axis == "x" else QPointF(-4.5, -14.5)
+    dialog.finish_move(delta)
+    assert model.placements == [piece(74.5, 5), piece(75, 45)]
+    assert not dialog.report.errors
+    dialog.undo_button.click()
+    assert model.placements == [piece(60, 10), piece(60.5, 50)]
     dialog.close()
