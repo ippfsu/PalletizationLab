@@ -216,6 +216,8 @@ def test_quantity_controls_preview_truck_and_export(app, monkeypatch, tmp_path):
     truck.calculate.click()
     wait_for_calculation(window)
     assert truck.result.boxes == 1280 and "Осталось коробок: 7" in truck.summary.text()
+    assert "Осталось паллет: 1 · коробок: 7" in truck.load_warning.text()
+    assert not truck.load_warning.isHidden()
     page.box_quantity.setValue(0)
     assert truck.result is None
     truck.length.setValue(48000)
@@ -223,6 +225,7 @@ def test_quantity_controls_preview_truck_and_export(app, monkeypatch, tmp_path):
     wait_for_calculation(window)
     assert len(truck.result.placements) == 40
     assert truck.result.boxes == 51200
+    assert truck.load_warning.isHidden()
     window.close()
 
 
@@ -794,3 +797,33 @@ def test_mixed_table_compact_columns(app):
         assert "мм" in table.horizontalHeaderItem(col).text()
         assert not table.cellWidget(1, col).suffix()
     window.close()
+
+
+def test_truck_warning_tracks_actual_pallets(app):
+    from gui.workspace import TruckWorkspace
+    from optimization.search_control import SearchControl
+    from optimization.truck import optimize_order_truck
+
+    truck = TruckWorkspace()
+    loads = [LoadedPallet(1200, 800, h, n) for h, n in
+             [(900, 20), (2000, 50), (900, 20), (900, 7)]]
+    truck.set_mixed_loads(loads, False)
+
+    def calculate(height):
+        truck.height.setValue(height)
+        truck.show_layout(optimize_order_truck(length_mm=13600, width_mm=2450,
+                          height_mm=height, loads=loads, control=SearchControl()))
+
+    calculate(1000)
+    assert "Номера загруженных паллет: 1, 3–4" in truck.load_warning.text()
+    assert "Загружено коробок: 47" in truck.load_warning.text()
+    assert "Осталось паллет: 1 · коробок: 50" in truck.load_warning.text()
+    calculate(800)
+    assert "Загружено паллет: 0 из 4" in truck.load_warning.text()
+    assert "Номера" not in truck.load_warning.text()
+    assert "Выше кузова" in truck.load_warning.text()
+    truck.clear_result()
+    assert truck.load_warning.isHidden()
+    calculate(2100)
+    assert truck.load_warning.isHidden() and not truck.load_warning.text()
+    truck.close()

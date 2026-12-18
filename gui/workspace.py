@@ -413,6 +413,12 @@ class TruckWorkspace(QWidget):
         self.source.setWordWrap(True)
         layout.addWidget(self.source)
         layout.addWidget(self.calculate)
+        self.load_warning = QLabel()
+        self.load_warning.setWordWrap(True)
+        self.load_warning.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.load_warning.setStyleSheet(
+            "background:#fff4d6; color:#723b00; border:1px solid #d59a34; padding:10px;")
+        layout.addWidget(self.load_warning)
         self.export = QPushButton("Экспорт PNG…")
         layout.addWidget(self.export)
         self.export_card = QPushButton("Карта загрузки (PNG)…")
@@ -468,13 +474,48 @@ class TruckWorkspace(QWidget):
         self.export.setEnabled(False)
         self.export_card.setEnabled(False)
         self.plan.draw(self.length.value(), self.width.value())
+        self.load_warning.clear()
+        self.load_warning.hide()
         self.summary.setText("Загрузка не рассчитана.")
+
+    def partial_load_text(self, result):
+        if not result.remaining or (self.box_order and not self.box_order.quantity):
+            return ""
+        count = len(result.placements)
+        if self.box_order:
+            remaining_boxes = self.box_order.quantity - result.boxes
+        elif self.order_loads:
+            remaining_boxes = sum(load.boxes for load in self.order_loads) - result.boxes
+        else:
+            remaining_boxes = result.remaining * self.loaded_pallet.boxes
+        lines = ["Внимание! Не весь заказ поместился в машину.",
+                 f"Загружено паллет: {count} из {count + result.remaining}",
+                 f"Загружено коробок: {result.boxes}",
+                 f"Осталось паллет: {result.remaining} · коробок: {remaining_boxes}"]
+        if result.notice:
+            lines.append(result.notice)
+        # Keep the original order numbers, including gaps due to height exclusions.
+        numbers = sorted(result.numbers) if result.numbers else range(1, count + 1)
+        if numbers:
+            ranges = []
+            start = end = numbers[0]
+            for number in numbers[1:]:
+                if number != end + 1:
+                    ranges.append(str(start) if start == end else f"{start}–{end}")
+                    start = number
+                end = number
+            ranges.append(str(start) if start == end else f"{start}–{end}")
+            lines.append("Номера загруженных паллет: " + ", ".join(ranges))
+        return "\n".join(lines)
 
     def show_layout(self, result):
         self.result = result
         self.export.setEnabled(bool(result.placements))
         self.export_card.setEnabled(bool(result.placements))
         self.plan.draw(self.length.value(), self.width.value(), result.placements, result.numbers)
+        warning = self.partial_load_text(result)
+        self.load_warning.setText(warning)
+        self.load_warning.setVisible(bool(warning))
         rest = "" if self.box_order and not self.box_order.quantity else f" · Осталось: {result.remaining}"
         text = (f"Загружено паллет: {len(result.placements)}{rest}\n"
                 f"Загружено коробок: {result.boxes}\n"
