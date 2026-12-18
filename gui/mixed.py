@@ -290,17 +290,13 @@ class MixedPage(QWidget):
             self.table.setColumnHidden(3, self.auto.isChecked())
             self.table.setColumnHidden(6, self.auto.isChecked())
             self.table.resizeColumnsToContents()
-            # Qt sizes spin boxes for their maximum value, even for one-digit groups.
-            metrics = self.table.fontMetrics()
-            header = self.table.horizontalHeader()
-            for col, sample in ((3, "000000"), (7, "000"), (8, "Макс"), (9, "000"),
-                                (13, "0000,00"), (14, "-000,00"), (15, "-000,00")):
-                if self.table.isColumnHidden(col):
-                    continue
-                width = metrics.horizontalAdvance(sample)
-                for i in range(self.table.rowCount()):
-                    width = max(width, metrics.horizontalAdvance(self.table.cellWidget(i, col).text()))
-                self.table.setColumnWidth(col, max(header.sectionSizeHint(col), width + 34))
+            # Some Qt backends report an oversized sizeHint even for short text.
+            # Users can still widen individual columns after the initial sizing.
+            caps = (106, 200, 150, 94, 78, 82, 78, 90, 100, 78, 88, 88, 248,
+                    110, 100, 100, 76)
+            for col, cap in enumerate(caps):
+                if not self.table.isColumnHidden(col):
+                    self.table.setColumnWidth(col, min(cap, self.table.columnWidth(col)))
         self.reset_result()
 
     def change_geometry(self, row, mode, index):
