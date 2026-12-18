@@ -100,3 +100,49 @@ def check_pallet_rendering(report):
                 if np.count_nonzero(np.asarray(crop)[:, :, :3] < 235) < 1000:
                     raise RuntimeError(f"{name}: truck PNG is missing the 3D load.")
             report(f"{name}: truck PNG passed.")
+
+
+def check_production_documents():
+    """Round-trip a synthetic production card in the packaged Qt runtime."""
+    from PySide6.QtGui import QTextLayout, QImage
+    from PySide6.QtPdf import QPdfDocument
+
+    from reports.data import truck_data
+    from reports.names import export_name
+    from reports.pdf import save_pdf
+    from reports.styles import font
+    from reports.truck import truck_card
+
+    name = "Проверка заказа"
+    load = LoadedPallet(1200, 800, 1744, 1280)
+    layout = optimize_truck(length_mm=2420, width_mm=800, height_mm=2000,
+                            count=3, pallet=load, gap_mm=20)
+    card = truck_card(truck_data(name, (2420, 800, 2000), 20, layout, pallet=load))
+    text = QTextLayout(name + card.title, font())
+    text.beginLayout()
+    text.createLine().setLineWidth(5000)
+    text.endLayout()
+    glyphs = [g for run in text.glyphRuns() for g in run.glyphIndexes()]
+    if not glyphs or 0 in glyphs:
+        raise RuntimeError("Нет кириллического шрифта для карты загрузки.")
+    with TemporaryDirectory() as directory:
+        stem = Path(directory) / export_name(name, card.title)
+        png = stem.with_suffix(".png")
+        expected = card.image(0, dpi=96)
+        save_report(expected, png)
+        actual = QImage(str(png))
+        if actual.convertToFormat(expected.format()) != expected:
+            raise RuntimeError("Ошибка проверки карты загрузки PNG.")
+        path = stem.with_suffix(".pdf")
+        save_pdf(path, [card])
+        pdf = QPdfDocument()
+        try:
+            if pdf.load(str(path)) != QPdfDocument.Error.None_ or pdf.pageCount() != len(card.pages):
+                raise RuntimeError("Ошибка открытия карты загрузки PDF.")
+            image = pdf.render(0, pdf.pagePointSize(0).toSize())
+            if image.isNull() or not any(image.pixelColor(x, y).green() < 150
+                                         for y in range(0, image.height(), 4)
+                                         for x in range(0, image.width(), 4)):
+                raise RuntimeError("Пустая карта загрузки PDF.")
+        finally:
+            pdf.close()

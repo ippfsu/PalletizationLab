@@ -137,3 +137,9 @@ def test_mixed_pdf_set(app, tmp_path, monkeypatch, check_numbering):
     assert len(list(documents(window, "mixed"))) == 1
     assert page.view.layer_selector.value() == 2
     window.close()
+
+
+def test_packaged_production_documents(app):
+    from visualization.render_check import check_production_documents
+
+    check_production_documents()

@@ -843,10 +843,12 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
     if sys.argv[1:] == ["--check-runtime"]:
+        from visualization.render_check import check_production_documents
         import pyvista
         from pyvistaqt import QtInteractor
         from PySide6.QtGui import QPixmap
 
+        check_production_documents()
         icons = Path(__file__).resolve().parent / "resources" / "icons"
         if (not QtInteractor or pyvista.Box().n_cells != 6
                 or any(QPixmap(str(icons / name)).isNull()
