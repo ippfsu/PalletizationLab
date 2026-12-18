@@ -69,3 +69,66 @@ def test_cancel_truck_keeps_best_completed_scheme():
     assert control.stop_reason == "Расчёт отменён."
     assert len(result.placements) == 3
     assert result.boxes == 30
+
+
+def test_distinct_footprints_and_heights():
+    from optimization.search_control import SearchControl
+    from optimization.truck import optimize_order_truck
+
+    loads = [LoadedPallet(800, 1200, 1700, 35), LoadedPallet(1200, 800, 2400, 70),
+             LoadedPallet(1300, 800, 900, 13)]
+    result = optimize_order_truck(length_mm=2500, width_mm=800, height_mm=2000,
+                                  loads=loads, control=SearchControl())
+    assert result.numbers == (1, 3)
+    assert result.remaining == 1 and result.boxes == 48
+    assert result.placements[0].rotated
+    assert result.placements[0].right <= result.placements[1].x_mm
+    assert result.fill_percent == 100
+
+
+def test_gap_between_pallets_only():
+    def fit(length, gap):
+        return optimize_truck(length_mm=length, width_mm=800, height_mm=2000, count=2,
+                              pallet=LoadedPallet(1200, 800, 1700, 100), gap_mm=gap)
+
+    assert fit(2400, 0) == load(2400, 800, count=2)
+    assert fit(2400, 0.01).boxes == 100
+    result = fit(2420, 20)
+    assert result.boxes == 200 and result.area_mm2 == 1920000
+    assert result.fill_percent == pytest.approx(240000 / 2420)
+    assert result.placements[1].right == 2420
+    for gap in (-1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            fit(2400, gap)
+
+
+def test_gap_mixed_dimensions_and_rotation():
+    from optimization.search_control import SearchControl
+    from optimization.truck import optimize_order_truck
+
+    loads = [LoadedPallet(800, 1200, 1000, 20), LoadedPallet(900, 800, 1000, 30)]
+    result = optimize_order_truck(length_mm=2112.5, width_mm=800, height_mm=1200,
+                                  loads=loads, gap_mm=12.5, control=SearchControl())
+    left, right = sorted(result.placements, key=lambda p: p.x_mm)
+    assert right.x_mm - left.right == 12.5 and right.right == 2112.5
+    assert result.area_mm2 == 2100 * 800 and result.boxes == 50
+    for rect, number in zip(result.placements, result.numbers):
+        assert rect.rotated == (number == 1)
+
+
+def test_mixed_truck_compares_full_plans_by_used_length():
+    from optimization.search_control import SearchControl
+    from optimization.truck import optimize_order_truck
+
+    loads = ([LoadedPallet(1200, 800, 1744, 1280)] * 6 +
+             [LoadedPallet(1200, 800, 544, 320)] +
+             [LoadedPallet(1351, 807.5, 1744, 320)] * 12 +
+             [LoadedPallet(1351, 807.5, 944, 160)])
+    result = optimize_order_truck(length_mm=13600, width_mm=2450, height_mm=2700,
+                                  loads=loads, control=SearchControl())
+    assert sorted(result.numbers) == list(range(1, 21))
+    assert result.boxes == 12000 and not result.remaining
+    assert max(r.right for r in result.placements) <= 9004
+    assert all(0 <= r.y_mm < r.top <= 2450 for r in result.placements)
+    for a, b in combinations(result.placements, 2):
+        assert a.right <= b.x_mm or b.right <= a.x_mm or a.top <= b.y_mm or b.top <= a.y_mm

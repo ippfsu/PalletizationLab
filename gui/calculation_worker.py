@@ -3,6 +3,7 @@
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import QDialog, QLabel, QProgressBar, QPushButton, QVBoxLayout
 
+from geometry.dxf_importer import calculation_files
 from optimization.search_control import SearchControl, SearchStopped
 
 
@@ -35,6 +36,7 @@ class CalculationWorker(QThread):
         start = 60 if self.calculate else 0
         self.progress.emit(start + percent * (95 - start) // 100, message)
 
+    @calculation_files()
     def run(self):
         try:
             self.control.start_timer(self.limit_seconds)

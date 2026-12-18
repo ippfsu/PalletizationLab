@@ -46,3 +46,17 @@ def test_scene_preparation_cancels_without_returning_incomplete_geometry(large_l
         prepare_pallet_scene(variant, control=control)
     assert seen == sorted(seen)
     assert 25 <= seen[-1] < 100
+
+
+def test_3d_fills_are_lighter_and_remain_distinct():
+    from visualization.pallet_scene import mixed_color
+    from visualization.viewport import _bundle_fill
+
+    colors = ["#d5dce3"] + [mixed_color(i) for i in range(12)]
+    fills = [_bundle_fill(color) for color in colors]
+    assert len(set(fills)) == len(colors)
+    for color, fill in zip(colors, fills):
+        original = bytes.fromhex(color[1:])
+        pastel = bytes.fromhex(fill[1:])
+        assert all(a < b < 255 for a, b in zip(original, pastel))
+        assert 0 < max(pastel) - min(pastel) < max(original) - min(original)

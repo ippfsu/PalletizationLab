@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from shapely.geometry import Polygon
-from shapely.ops import triangulate
+from shapely import constrained_delaunay_triangles, orient_polygons
 
 from optimization.search_control import continue_search
 
@@ -31,12 +31,12 @@ def polygon_prism_mesh_data(poly: Polygon, z0: float, z1: float, *, checkpoint=c
             points.append(key)
         return index_by_key[key]
 
-    # Capped top and bottom. Delaunay triangles outside the polygon or across
-    # holes are excluded by the exact covers predicate.
-    for tri in triangulate(poly):
+    # A free Delaunay edge can cut through a notch. Discarding that triangle
+    # also removes material. Constrain every ring and wind the caps outwards.
+    poly = orient_polygons(poly)
+    caps = orient_polygons(constrained_delaunay_triangles(poly))
+    for tri in caps.geoms:
         checkpoint()
-        if not poly.covers(tri):
-            continue
         coords = list(tri.exterior.coords)[:3]
         bottom = [vertex(x, y, z0) for x, y in coords]
         top = [vertex(x, y, z1) for x, y in coords]

@@ -1,6 +1,7 @@
 """Portable project storage. Projects are kept beside the application."""
 from __future__ import annotations
 
+from dataclasses import replace
 import filecmp
 import json
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from models.project import Project
+from storage.results import validate_single
 
 
 def application_root() -> Path:
@@ -48,9 +50,16 @@ def save_project(project: Project, target_dir: str | Path, dxf_path: str | None 
     except OSError as exc:
         raise OSError(f"Нет доступа на запись в папку проекта: {folder}") from exc
 
+    # Discard stale calculations in the saved copy without changing the open document.
+    project = replace(project, results=project.results.copy())
+    validate_single(project)
     data = project.to_dict()
-    if dxf_path:
-        source = Path(dxf_path)
+    sources = [(data["bundle"], dxf_path)]
+    sources.extend((row["bundle"], row["bundle"]["dxf_source"]) for row in data["order"])
+    for bundle, source_path in sources:
+        if not source_path:
+            continue
+        source = Path(source_path)
         if not source.is_file():
             raise FileNotFoundError(f"DXF-файл не найден: {source}")
         geometry_dir = folder / "geometry"
@@ -62,14 +71,14 @@ def save_project(project: Project, target_dir: str | Path, dxf_path: str | None 
             suffix += 1
         if not destination.exists():
             shutil.copy2(source, destination)
-        data["bundle"]["dxf_source"] = (Path("geometry") / destination.name).as_posix()
+        bundle["dxf_source"] = (Path("geometry") / destination.name).as_posix()
 
     output = folder / filename
     temp = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
             temp = Path(stream.name)
-            json.dump(data, stream, ensure_ascii=False, indent=2)
+            json.dump(data, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         temp.replace(output)
     finally:
         if temp is not None:
@@ -82,10 +91,13 @@ def load_project(json_path: str | Path) -> tuple[Project, Path]:
     with path.open("r", encoding="utf-8") as stream:
         data: dict[str, Any] = json.load(stream)
     project = Project.from_dict(data)
-    source = project.bundle.dxf_source
-    if source:
+    for bundle in [project.bundle, *(row.bundle for row in project.order)]:
+        source = bundle.dxf_source
+        if not source:
+            continue
         candidate = Path(source)
         if not candidate.is_absolute():
             candidate = path.parent / candidate
-        project.bundle.dxf_source = str(candidate.resolve())
+        bundle.dxf_source = str(candidate.resolve())
+    validate_single(project)
     return project, path.parent

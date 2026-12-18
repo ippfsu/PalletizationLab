@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 
 import numpy as np
-from shapely import affinity
 
+from geometry.orientation import orient
 from visualization.polygon_mesh import polygon_prism_mesh_data
 
 
@@ -13,6 +13,7 @@ class BundleInstances:
     origins: np.ndarray
     size: tuple[float, float, float] | None = None
     mesh: tuple | None = None
+    color: str = "#d5dce3"
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class PalletScene:
     bundle_height_mm: float
     batches: tuple[BundleInstances, ...]
     caption: str = ""
+    elevations: tuple = ()
 
     @property
     def bundle_count(self):
@@ -32,7 +34,9 @@ class PalletScene:
 def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
     caption = ""
     if geometry is not None:
-        caption = ("Ручная схема DXF" if manual
+        caption = (f"DXF · {variant.stack_note}" if getattr(variant, "stack_note", "")
+                   else "DXF по контуру · один слой" if getattr(variant, "polygonal", False)
+                   else "Ручная схема" if manual
                    else "Раскладка рассчитана по габаритным прямоугольникам DXF")
     control.progress(0, "Подготовка 3D-модели")
     dx, dy = (0, 0) if manual else variant.display_offset()
@@ -55,7 +59,8 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
                 if index % 256 == 0:
                     control.checkpoint()
                 shape = ((p.length_mm, p.width_mm, height) if geometry is None
-                         else 90 * p.rotated + 180 * getattr(p, "half_turned", False))
+                         else (90 * p.rotated + 180 * getattr(p, "half_turned", False),
+                               getattr(p, "flipped", False)))
                 by_shape.setdefault(shape, []).append((p.x_mm + dx, p.y_mm + dy))
             layer_cache[key] = {shape: np.asarray(xy) for shape, xy in by_shape.items()}
         for shape, xy in layer_cache[key].items():
@@ -81,11 +86,51 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
         if geometry is None:
             batches.append(BundleInstances(positions, size=shape))
             continue
-        profile = affinity.rotate(geometry, shape, origin=(0, 0)) if shape else geometry
-        x0, y0, _, _ = profile.bounds
-        profile = affinity.translate(profile, -x0, -y0)
+        profile = orient(geometry, *shape)
         mesh = polygon_prism_mesh_data(profile, 0, height, checkpoint=control.checkpoint)
         batches.append(BundleInstances(positions, mesh=mesh))
     control.progress(100, "3D-модель подготовлена")
     return PalletScene((variant.pallet_length_mm, variant.pallet_width_mm, base),
                        variant.bundles_per_layer, variant.layers, height, tuple(batches), caption)
+
+
+def mixed_color(index):
+    palette = ("#89a8bf", "#cca27d", "#93b29e", "#b39dbc",
+               "#c78983", "#81afb0", "#c5b77f", "#929ac0")
+    if index < len(palette):
+        return palette[index]
+    from colorsys import hsv_to_rgb
+    rgb = hsv_to_rgb((0.55 + index * 0.618034) % 1, 0.28, 0.78)
+    return "#" + "".join(f"{round(c*255):02x}" for c in rgb)
+
+
+def mixed_scene(project, placements, *, control):
+    from geometry.dxf_importer import import_dxf
+
+    p = project.pallet
+    groups = {}
+    for n, pos in enumerate(placements):
+        if n % 256 == 0:
+            control.checkpoint()
+        groups.setdefault((pos.item, pos.rotated, pos.half_turned, pos.flipped), []).append((pos.x, pos.y, pos.z))
+    batches = []
+    for n, ((i, rotated, half_turned, flipped), points) in enumerate(groups.items()):
+        control.progress(n*100//len(groups), "Подготовка смешанного груза")
+        b = project.order[i].bundle
+        xy = b.box_length_mm, b.box_width_mm
+        origins = np.asarray(sorted(points, key=lambda pt: pt[2]), dtype=float)
+        if b.mode == "rectangular":
+            size = (*(xy[::-1] if rotated else xy), b.bundle_height_mm)
+            batch = BundleInstances(origins, size=size, color=mixed_color(i))
+        else:
+            candidate = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index]
+            if not np.allclose(xy, (candidate.length_mm, candidate.width_mm), rtol=0, atol=1e-6):
+                raise ValueError(f"Изменились габариты DXF для {project.order[i].name}")
+            shape = orient(candidate.geometry, 90 * rotated + 180 * half_turned, flipped)
+            mesh = polygon_prism_mesh_data(shape, 0,
+                                           b.bundle_height_mm, checkpoint=control.checkpoint)
+            batch = BundleInstances(origins, mesh=mesh, color=mixed_color(i))
+        batches.append(batch)
+    levels = tuple(sorted({pos.z for pos in placements}))
+    return PalletScene((p.length_mm, p.width_mm, p.base_height_mm), 0, len(levels), 0,
+                       tuple(batches), elevations=levels)

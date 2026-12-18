@@ -8,6 +8,7 @@ from dataclasses import dataclass, asdict, field, fields, replace
 from math import floor
 from typing import Literal
 
+from geometry.pallet_bounds import working_size
 from optimization.search_control import SearchControl, SearchStopped, continue_search
 
 
@@ -19,6 +20,7 @@ class RectPlacement:
     width_mm: float
     rotated: bool
     half_turned: bool = False
+    flipped: bool = False
 
     @property
     def right(self) -> float:
@@ -54,6 +56,9 @@ class RectPackingVariant:
     layer_placements: list[list[RectPlacement]] = field(default_factory=list)
     minimum_support_percent: float = 100.0
     alternating_used: bool = False
+    polygonal: bool = False
+    pallet_support_percent: float | None = None
+    stack_note: str = ""
 
     @property
     def bundles_per_layer(self) -> int:
@@ -107,17 +112,28 @@ class RectPackingVariant:
             raise ValueError("Некорректное расписание слоёв.")
         return variant
 
-    def display_offset(self) -> tuple[float, float]:
+    def envelope(self):
         layers = self.layer_placements or [self.placements]
         distinct = {id(layer): layer for layer in layers}.values()
         min_x = min(p.x_mm for layer in distinct for p in layer)
         min_y = min(p.y_mm for layer in distinct for p in layer)
         max_x = max(p.right for layer in distinct for p in layer)
         max_y = max(p.top for layer in distinct for p in layer)
+        return min_x, min_y, max_x, max_y
+
+    @property
+    def footprint_area(self):
+        x, y, right, back = self.envelope()
+        return round((right-x)*(back-y), 6)
+
+    def display_offset(self) -> tuple[float, float]:
+        min_x, min_y, max_x, max_y = self.envelope()
         return ((self.pallet_length_mm - min_x - max_x) / 2,
                 (self.pallet_width_mm - min_y - max_y) / 2)
 
     def display_metrics(self) -> "RectPackingVariant":
+        if self.polygonal:  # Already measured on centred material profiles.
+            return self
         dx, dy = self.display_offset()
         layers = self.layer_placements or [self.placements]
         distinct = {id(layer): layer for layer in layers}
@@ -200,32 +216,37 @@ def _maxrects(pl: float, pw: float, bl: float, bw: float,
         _, _, x, y, w, h, rotated = best
         p = RectPlacement(x, y, w, h, rotated)
         placed.append(p)
-        new_free = []
-        for rx, ry, rw, rh in free:
-            if p.right <= rx or p.x_mm >= rx + rw or p.top <= ry or p.y_mm >= ry + rh:
-                new_free.append((rx, ry, rw, rh))
-                continue
-            if p.x_mm > rx:
-                new_free.append((rx, ry, p.x_mm - rx, rh))
-            if p.right < rx + rw:
-                new_free.append((p.right, ry, rx + rw - p.right, rh))
-            if p.y_mm > ry:
-                new_free.append((rx, ry, rw, p.y_mm - ry))
-            if p.top < ry + rh:
-                new_free.append((rx, p.top, rw, ry + rh - p.top))
-        cleaned = []
-        for r in new_free:
-            checkpoint()
-            if r[2] <= 1e-8 or r[3] <= 1e-8:
-                continue
-            if any(r != q and r[0] >= q[0] - 1e-8 and r[1] >= q[1] - 1e-8
-                   and r[0] + r[2] <= q[0] + q[2] + 1e-8
-                   and r[1] + r[3] <= q[1] + q[3] + 1e-8 for q in new_free):
-                continue
-            if r not in cleaned:
-                cleaned.append(r)
-        free = cleaned
+        free = _split_free(free, p, checkpoint)
     return placed
+
+
+def _split_free(free, p, checkpoint):
+    """Subtract a placed rectangle and prune contained free rectangles."""
+    new_free = []
+    for rx, ry, rw, rh in free:
+        if p.right <= rx or p.x_mm >= rx + rw or p.top <= ry or p.y_mm >= ry + rh:
+            new_free.append((rx, ry, rw, rh))
+            continue
+        if p.x_mm > rx:
+            new_free.append((rx, ry, p.x_mm - rx, rh))
+        if p.right < rx + rw:
+            new_free.append((p.right, ry, rx + rw - p.right, rh))
+        if p.y_mm > ry:
+            new_free.append((rx, ry, rw, p.y_mm - ry))
+        if p.top < ry + rh:
+            new_free.append((rx, p.top, rw, ry + rh - p.top))
+    cleaned = []
+    for r in new_free:
+        checkpoint()
+        if r[2] <= 1e-8 or r[3] <= 1e-8:
+            continue
+        if any(r != q and r[0] >= q[0] - 1e-8 and r[1] >= q[1] - 1e-8
+               and r[0] + r[2] <= q[0] + q[2] + 1e-8
+               and r[1] + r[3] <= q[1] + q[3] + 1e-8 for q in new_free):
+            continue
+        if r not in cleaned:
+            cleaned.append(r)
+    return cleaned
 
 
 def _row_pattern(pl: float, pw: float, item_x: float, item_y: float,
@@ -265,10 +286,12 @@ def _valid_nonoverlap(items: list[RectPlacement], *, checkpoint=continue_search)
     return True
 
 
-def _within_overhang(items: list[RectPlacement], pl: float, pw: float, allowed: float) -> bool:
+def _within_overhang(items: list[RectPlacement], pl: float, pw: float, allowed: float, allowed_y=None) -> bool:
+    if allowed_y is None:
+        allowed_y = allowed
     eps = 1e-7
-    return all(p.x_mm >= -allowed - eps and p.y_mm >= -allowed - eps
-               and p.right <= pl + allowed + eps and p.top <= pw + allowed + eps
+    return all(p.x_mm >= -allowed - eps and p.y_mm >= -allowed_y - eps
+               and p.right <= pl + allowed + eps and p.top <= pw + allowed_y + eps
                for p in items)
 
 
@@ -354,7 +377,7 @@ def _half_turn_layer(items: list[RectPlacement]) -> list[RectPlacement]:
     y_sum = min(p.y_mm for p in items) + max(p.top for p in items)
     return [
         RectPlacement(x_sum - p.right, y_sum - p.top, p.length_mm, p.width_mm,
-                      p.rotated, not p.half_turned)
+                      p.rotated, not p.half_turned, p.flipped)
         for p in items
     ]
 
@@ -363,18 +386,19 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                          base_height_mm: float, max_total_height_mm: float,
                          bundle_length_mm: float, bundle_width_mm: float,
                          bundle_height_mm: float, boxes_per_bundle: int,
-                         max_overhang_mm: float = 0.0,
+                         max_overhang_mm: float = 0.0, width_overhang_mm: float | None = None,
                          objective: Literal["max_density", "max_boxes"] = "max_boxes",
                          max_variants: int = 3, alternate_layers: bool = True,
                          minimum_support_percent: float = 95.0,
+                         layer_mode="auto", allow_capacity_loss=False, material=None,
                          control: SearchControl | None = None) -> list[RectPackingVariant]:
     """Return distinct deterministic layouts; each edge overhang is bounded in millimetres."""
     vals = [pallet_length_mm, pallet_width_mm, max_total_height_mm,
             bundle_length_mm, bundle_width_mm, bundle_height_mm]
     if any(v <= 0 for v in vals) or base_height_mm < 0 or boxes_per_bundle < 1:
         raise ValueError("Все размеры должны быть положительными, высота основания — неотрицательной, количество коробок — не менее 1.")
-    if max_overhang_mm < 0:
-        raise ValueError("Разрешённый свес не может быть отрицательным.")
+    overhang_y = max_overhang_mm if width_overhang_mm is None else width_overhang_mm
+    work_length, work_width = working_size(pallet_length_mm, pallet_width_mm, max_overhang_mm, overhang_y)
     if not 0 <= minimum_support_percent <= 100:
         raise ValueError("Минимальная опора должна находиться в диапазоне от 0 до 100 %." )
     if max_total_height_mm <= base_height_mm:
@@ -387,7 +411,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     # the same physical rectangle and must not change the generated layout.
     swapped_input = bundle_length_mm < bundle_width_mm
     bl, bw = max(bundle_length_mm, bundle_width_mm), min(bundle_length_mm, bundle_width_mm)
-    envelope_area = (pallet_length_mm + 2 * max_overhang_mm) * (pallet_width_mm + 2 * max_overhang_mm)
+    envelope_area = work_length * work_width
     estimated_candidates = envelope_area / (bl * bw)
     if estimated_candidates > 25000:
         raise ValueError("Слишком мелкие пачки относительно паллеты: расчёт потребовал бы более 25 000 размещений на слой. Проверьте размеры пачки и единицы измерения.")
@@ -397,10 +421,10 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     pl, pw = pallet_length_mm, pallet_width_mm
     overhang = max_overhang_mm
     generators = [
-        (_maxrects, (pl, pw, bl, bw, overhang, overhang, strategy))
+        (_maxrects, (pl, pw, bl, bw, overhang, overhang_y, strategy))
         for strategy in range(3)
     ] + [
-        (_row_pattern, (pl, pw, sx, sy, overhang, overhang, stagger, rotated))
+        (_row_pattern, (pl, pw, sx, sy, overhang, overhang_y, stagger, rotated))
         for sx, sy, rotated in ((bl, bw, False), (bw, bl, True))
         for stagger in (False, True)
     ]
@@ -413,7 +437,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
             control.progress(completed * 65 // len(generators), "Поиск схем слоя")
             generate, args = generators[index]
             items = generate(*args, checkpoint=checkpoint)
-            if not items or not _within_overhang(items, pl, pw, overhang):
+            if not items or not _within_overhang(items, pl, pw, overhang, overhang_y):
                 continue
             signature = _layout_signature(items)
             previous = candidates.get(signature)
@@ -431,7 +455,9 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
         pass
 
     variants = [variant for _, variant in sorted(candidates.values(), key=lambda entry: entry[0])]
-    if not control.stop_reason and alternate_layers and layers > 1:
+    alternate_layers = layer_mode == "bond" or (layer_mode == "auto" and alternate_layers)
+    rank_bonds = alternate_layers and (layer_mode == "bond" or allow_capacity_loss or material is not None)
+    if not control.stop_reason and alternate_layers and layers > 1 and not rank_bonds:
         try:
             for index, variant in enumerate(variants):
                 control.progress(65 + index * 35 // len(variants), "Проверка опоры слоёв")
@@ -442,12 +468,12 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                 )
                 if not alternating_used:
                     turned = _half_turn_layer(items)
-                    if _within_overhang(turned, pl, pw, overhang):
+                    if _within_overhang(turned, pl, pw, overhang, overhang_y):
                         turned_support = min(
                             _minimum_support_percent(turned, items, checkpoint=checkpoint),
                             _minimum_support_percent(items, turned, checkpoint=checkpoint),
                         )
-                        if turned_support + 1e-7 >= 50.0:
+                        if turned_support + 1e-7 >= max(50., minimum_support_percent):
                             schedule = [turned if layer % 2 else items for layer in range(layers)]
                             support, alternating_used = turned_support, True
                 variant.layer_placements = schedule
@@ -460,10 +486,13 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     pallet_area = pallet_length_mm * pallet_width_mm
     if objective == "max_density":
         variants.sort(key=lambda v: (-(v.fill_percent - 150.0 * v.overhang_area_mm2 / pallet_area),
-                                     -v.total_bundles, v.max_overhang_mm, v.complexity))
+                                     -v.total_bundles, v.footprint_area, v.max_overhang_mm, v.complexity))
     else:
         variants.sort(key=lambda v: (-(v.total_bundles - 1.5 * v.overhang_area_mm2 * v.layers / bundle_area),
-                                     -v.total_boxes, -v.fill_percent, v.max_overhang_mm, v.complexity))
+                                     -v.total_boxes, -v.fill_percent, v.footprint_area, v.max_overhang_mm, v.complexity))
+    if rank_bonds:
+        from optimization.bonding import rank_layers
+        variants = rank_layers(variants, material, minimum_support_percent, allow_capacity_loss, control)
     variants = variants[:max_variants]
     for i, variant in enumerate(variants, 1):
         variant.name = f"Вариант {i}"

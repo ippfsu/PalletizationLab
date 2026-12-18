@@ -22,7 +22,7 @@ class TruckPlan(QGraphicsView):
         super().resizeEvent(event)
         self.fit_plan()
 
-    def draw(self, length, width, placements=()):
+    def draw(self, length, width, placements=(), numbers=()):
         scene = self.scene()
         scene.clear()
         pen = QPen(QColor("#405065"))
@@ -32,6 +32,8 @@ class TruckPlan(QGraphicsView):
         for number, item in enumerate(placements, 1):
             pallet = scene.addRect(item.x_mm, width - item.top, item.length_mm,
                                    item.width_mm, pen, QBrush(color[item.rotated]))
+            if numbers:
+                number = numbers[number-1]
             angle = 90 if item.rotated else 0
             pallet.setToolTip(f"Паллета {number} · {angle}°\n"
                               f"X: {item.x_mm:.2f} мм · Y: {item.y_mm:.2f} мм")

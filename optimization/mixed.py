@@ -1,0 +1,599 @@
+"""Bottom-up guillotine packing of rectangular bundle envelopes."""
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from heapq import heapify, heappop, heappush
+from math import isfinite
+
+from geometry.pallet_bounds import working_size
+from models.kits import requirements
+from optimization.search_control import SearchStopped
+from optimization.bonding import improve_order, vertical as valid_columns
+
+
+@dataclass(frozen=True)
+class Placement:
+    item: int
+    x: float
+    y: float
+    z: float
+    rotated: bool
+    half_turned: bool = False
+    flipped: bool = False
+
+
+def _join(rectangles, vertical, control):
+    """Join disjoint rectangles along a complete shared edge."""
+    def oriented():
+        for x, y, a, b in rectangles:
+            yield (x, a, y, b) if vertical else (y, b, x, a)
+
+    result = []
+    for n, (line, span, start, size) in enumerate(sorted(oriented())):
+        if n % 256 == 0:
+            control.checkpoint()
+        if result:
+            prev, width, origin, length = result[-1]
+            if (prev, width, origin + length) == (line, span, start):
+                result[-1] = (line, span, origin, length + size)
+                continue
+        result.append((line, span, start, size))
+    return [(line, start, span, size) if vertical else (start, line, size, span)
+            for line, span, start, size in result]
+
+
+def _surfaces(rectangles, vertical, control):
+    # All inputs are disjoint tops at exactly one elevation. Preserve their
+    # area in each merged rectangle, so every subrectangle has full support.
+    area = sum(a*b for _, _, a, b in rectangles)
+    while len(rectangles) > 1:
+        count = len(rectangles)
+        rectangles = _join(rectangles, vertical, control)
+        rectangles = _join(rectangles, not vertical, control)
+        if len(rectangles) == count:
+            break
+    if sum(a*b for _, _, a, b in rectangles) != area:
+        raise ValueError("Ошибка расчёта площади опоры")
+    return rectangles
+
+
+def _aligned_surfaces(spaces, transpose, control):
+    """Split at shared coordinates before joining across partial edges."""
+    if len(spaces) < 2:
+        return spaces
+    # Limit fragmentation on irregular orders and keep the original strategies.
+    if transpose:
+        spaces = [(y, x, b, a) for x, y, a, b in spaces]
+    cuts = sorted({edge for rect in spaces for edge in
+                   (rect[0], rect[0]+rect[2])})
+    if len(cuts)*len(spaces) > 16000:
+        return [(y, x, b, a) for x, y, a, b in spaces] if transpose else spaces
+    split = []
+    for x, y, a, b in spaces:
+        control.checkpoint()
+        edges = [c for c in cuts if x <= c <= x+a]
+        split.extend((start, y, end-start, b) for start, end in zip(edges, edges[1:]))
+    joined = _surfaces(split, True, control)
+    return [(y, x, b, a) for x, y, a, b in joined] if transpose else joined
+
+
+def pack(project, *, control, template=()):
+    by_group = {}
+    remaining = []
+    for i, row in enumerate(project.order):
+        if type(row.group) is not int or not 1 <= row.group <= 1000000:
+            raise ValueError("Проверьте номер группы")
+        by_group.setdefault(row.group, []).append(i)
+        remaining.append(row.quantity)
+    if len({project.order[p.item].group for p in template}) > 1:
+        raise ValueError("На одной паллете разрешена только одна группа")
+
+    def priority(i):
+        row = project.order[i]
+        b = row.bundle
+        return (b.box_length_mm, b.box_width_mm, b.bundle_height_mm, row.kit,
+                row.per_kit, row.quantity, b.boxes_per_bundle, row.box_quantity,
+                b.mode, b.dxf_source or "", b.dxf_candidate_index, row.name)
+
+    pallets = []
+    for group in sorted(by_group):
+        # Resolve equal scores independently of table order. Keep original IDs for display.
+        ids = sorted(by_group[group], key=priority, reverse=True)
+        local = {i: j for j, i in enumerate(ids)}
+        subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
+        layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
+        try:
+            result, rest = _pack_group(subset, control=control, template=layer)
+        except ValueError as exc:
+            raise ValueError(f"Группа № {group}. {exc}") from exc
+        # Multiple DXF positions can still improve support by changing orientation
+        # even when every footprint reserves its full bounding rectangle.
+        modes = {row.bundle.mode for row in subset.order}
+        vertical = subset.optimization.layer_mode == "vertical"
+        if not layer and (modes & {"polygonal", "polygonal_stack"} or
+                          (len(ids) > 1 and modes != {"rectangular"})):
+            from optimization.mixed_contours import compare_contours
+            trial, left = compare_contours(subset, result, rest, control)
+            if not vertical or all(valid_columns(subset, pallet) for pallet in trial):
+                result, rest = trial, left
+        if not layer and not control.stop_reason:
+            from optimization.balance import Balance
+            balance = Balance(subset, control)
+            try:
+                previous = None
+                for n, pallet in enumerate(result):
+                    control.checkpoint()
+                    # Reuse only consecutive identical inputs in this group.
+                    if pallet == previous:
+                        result[n] = result[n-1].copy()
+                        continue
+                    previous = pallet
+                    improved = balance.improve(pallet)
+                    if vertical:
+                        improved = balance.spread_vertical(improved)
+                    if not vertical or valid_columns(subset, improved):
+                        result[n] = improved
+                opt = subset.optimization
+                if opt.layer_mode == "bond" or (opt.layer_mode == "auto" and opt.alternate_layers):
+                    result, rest = improve_order(subset, result, rest, control)
+            except SearchStopped:
+                if control.cancelled:
+                    raise
+        for pallet in result:
+            pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
+        for i, qty in zip(ids, rest):
+            remaining[i] = qty
+    return pallets, remaining
+
+
+def footprint_area(project, pallets, control):
+    """Sum XY bounding areas across pallets, including every layer."""
+    area = 0.
+    for pallet in pallets:
+        x = y = float("inf")
+        right = back = -float("inf")
+        for n, pos in enumerate(pallet):
+            if n % 256 == 0:
+                control.checkpoint()
+            b = project.order[pos.item].bundle
+            a, c = b.box_length_mm, b.box_width_mm
+            if pos.rotated:
+                a, c = c, a
+            x, y = min(x, pos.x), min(y, pos.y)
+            right, back = max(right, pos.x+a), max(back, pos.y+c)
+        if pallet:
+            area += (right-x)*(back-y)
+    return round(area, 6)
+
+
+def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
+    p = project.pallet
+    working_size(p.length_mm, p.width_mm, p.max_overhang_mm, p.overhang_y)
+    if p.max_total_height_mm <= p.base_height_mm:
+        raise ValueError("Максимальная высота группы должна превышать высоту основания.")
+    dimensions = [p.length_mm, p.width_mm, p.base_height_mm, p.max_total_height_mm]
+    if not all(isfinite(d) and d >= 0 for d in dimensions):
+        raise ValueError("Проверьте размеры паллеты и свес")
+    dimensions.extend((p.max_overhang_mm, p.overhang_y))
+    if template:
+        from models.mixed_manual import MixedLayer
+        layer = MixedLayer(project, [])
+        layer.placements.extend(template)
+        report = layer.validate(repeat=True, checkpoint=control.checkpoint)
+        if report.errors:
+            raise ValueError(report.message())
+    quantities = []
+    for row in project.order:
+        b = row.bundle
+        xyz = b.box_length_mm, b.box_width_mm, b.bundle_height_mm
+        if not all(isfinite(d) and d > 0 for d in xyz) or not 1 <= row.quantity <= 2147483647:
+            raise ValueError(f"Проверьте размеры и количество для {row.name}")
+        dimensions.extend(xyz)
+        quantities.append(row.quantity)
+
+    # Common integer units keep contact edges exact, including decimal DXF sizes.
+    values = [Decimal(str(d)) for d in dimensions]
+    coords = [Decimal(str(v)) for piece in template for v in (piece.x_mm, piece.y_mm)]
+    scale = 10 ** max(0, -min(d.as_tuple().exponent for d in values + coords))
+    length, width, base, limit, mx, my, *sizes = [int(d * scale) for d in values]
+    root = (-mx, -my, length + 2*mx, width + 2*my)
+    choices = []
+    for i in range(len(quantities)):
+        a, b, h = sizes[3*i:3*i+3]
+        choices.append((i, a, b, h, False))
+        if a != b:
+            choices.append((i, b, a, h, True))
+
+    deck_only = {i for i, row in enumerate(project.order) if row.bundle.mode == "polygonal"}
+    deck_only.update(extra_deck_only)
+    groups = requirements(project)
+    if groups or template:
+        return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,
+                          quantities if available is None else available, control, template, deck_only,
+                          single=available is not None)
+
+    auto = project.auto_quantity
+    total = sum(quantities)
+    capacity = root[2] * root[3] * (limit-base)
+    best = best_score = best_decks = best_area = None
+    strategies = ("volume", "grid", "height", "original")
+    if len(quantities) == 1 and len(choices) == 2:
+        strategies += ("straight", "turned")
+    for number, strategy in enumerate(strategies):
+        options = choices
+        if strategy in ("straight", "turned"):
+            options = [c for c in choices if c[4] == (strategy == "turned")]
+        remaining = quantities.copy()
+        pallets = []
+        left = total
+        volume = 0
+        deck_areas = []
+        try:
+            while left:
+                current = []
+                placements = _fill(root, base, limit, options, remaining, auto, strategy, control,
+                                   deck_only=deck_only, columns=project.optimization.layer_mode == "vertical")
+                for x, y, z, choice in placements:
+                    i, a, b, h, rotated = choice
+                    if not current:
+                        pallets.append(current)
+                        deck_areas.append(0)
+                    current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
+                    volume += a*b*h
+                    if z == base:
+                        deck_areas[-1] += a*b
+                    if not auto:
+                        remaining[i] -= 1
+                        left -= 1
+                    if len(current) == 1 or len(current) % 256 == 0:
+                        fraction = 0 if auto else (total-left)/total
+                        control.progress(int(100*(number+fraction)/len(strategies)),
+                                         f"Вариант {number+1} · паллета {len(pallets)} · пачек {len(current)}")
+                    if not left:
+                        break
+                if auto or not current:
+                    break
+            score = (volume,) if auto else (-left, -len(pallets))
+            # Compare like loads only. A narrow tower or a redistributed tail
+            # must not displace a full pallet just because its outline is smaller.
+            if best is not None and (score < best_score or (score == best_score and deck_areas != best_decks)):
+                continue
+            area = footprint_area(project, pallets, control)
+        except SearchStopped:
+            if control.cancelled:
+                raise
+            return best or (pallets, remaining)
+
+        if best is None or score > best_score or area < best_area:
+            best = pallets, remaining
+            best_score, best_decks, best_area = score, deck_areas, area
+        # Minimum pallet count alone does not imply minimum footprint.
+        if (not pallets and number == 0) or (pallets and volume == len(pallets)*capacity):
+            break
+    return best
+
+
+def _center_kit_load(project, items, control):
+    """Move a separate upper group only within a fully covered rectangular deck."""
+    from shapely import box, union_all
+
+    pallet = project.pallet
+    base, upper = [], []
+    sizes = {}
+    for i, pos in enumerate(items):
+        control.checkpoint()
+        row = project.order[pos.item]
+        b = row.bundle
+        sizes[i] = ((b.box_width_mm, b.box_length_mm) if pos.rotated
+                    else (b.box_length_mm, b.box_width_mm))
+        (base if row.kit else upper).append(i)
+
+    def bounds(indices):
+        return (min(items[i].x for i in indices), min(items[i].y for i in indices),
+                max(items[i].x + sizes[i][0] for i in indices),
+                max(items[i].y + sizes[i][1] for i in indices))
+
+    if base and upper:
+        z = min(items[i].z for i in upper)
+        tops = {i: items[i].z + project.order[items[i].item].bundle.bundle_height_mm
+                for i in base}
+        if abs(max(tops.values()) - z) < 1e-8:
+            deck = union_all([box(items[i].x, items[i].y, items[i].x + sizes[i][0],
+                                  items[i].y + sizes[i][1]) for i, top in tops.items()
+                              if abs(top-z) < 1e-8]).buffer(1e-8, join_style="mitre")
+            x, y, right, back = bounds(upper)
+            if deck.covers(box(x, y, right, back)):
+                a, b, c, d = bounds(base)
+                dx, dy = (a+c-x-right)/2, (b+d-y-back)/2
+                # A supported rectangle can stop at the centre or a deck edge.
+                offsets = [0.0, 0.0]
+                for axis, delta in enumerate((dx, dy)):
+                    start, end = (y, back) if axis else (x, right)
+                    shifts = {delta}
+                    for i, top in tops.items():
+                        if abs(top-z) < 1e-8:
+                            edge = items[i].y if axis else items[i].x
+                            shifts.update((edge-start, edge+sizes[i][axis]-end))
+                    for shift in sorted(shifts, key=lambda step: abs(step-delta)):
+                        control.checkpoint()
+                        if not min(0, delta) <= shift <= max(0, delta):
+                            continue
+                        u, v = (offsets[0], shift) if axis else (shift, 0)
+                        if deck.covers(box(x+u, y+v, right+u, back+v)):
+                            offsets[axis] = shift
+                            break
+                for i in upper:
+                    items[i] = replace(items[i], x=items[i].x+offsets[0], y=items[i].y+offsets[1])
+    x, y, right, back = bounds(range(len(items)))
+    dx, dy = (pallet.length_mm-x-right)/2, (pallet.width_mm-y-back)/2
+    return [replace(pos, x=pos.x+dx, y=pos.y+dy) for pos in items]
+
+
+def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template, deck_only, *, single=False):
+    """Commit a pallet only after a trial has placed every reserved kit member."""
+    auto = project.auto_quantity
+    remaining = quantities.copy()
+    volumes = [a*b*h for a, b, h in zip(sizes[::3], sizes[1::3], sizes[2::3])]
+    capacity = root[2]*root[3]*max(0, limit-base)
+    loose = [i for i, row in enumerate(project.order) if not row.kit]
+    manual = {piece.item for piece in template}
+    manual_loose = manual.intersection(loose)
+    support = None
+    if not template and loose and any(r.kit and r.bundle.mode != "rectangular" for r in project.order):
+        from optimization.mixed_support import MaterialSupport
+        support = MaterialSupport(project, control)
+    stack_capacity = [0]*len(quantities)
+    for piece in template:
+        stack_capacity[piece.item] += 1 if piece.item in deck_only else max(1, (limit-base)//sizes[3*piece.item+2])
+    automatic = [choice for choice in choices if choice[0] not in manual]
+    groups = sorted(groups.values(), key=lambda g: sum(volumes[i]*g[i] for i in g), reverse=True)
+    total = sum(quantities)
+    pallets = []
+
+    def trial(reserved, extras=()):
+        best = None
+        best_score = None
+        strategies = ("volume", "grid", "height", "original", "area")
+        if extras and not template and any(reserved):
+            strategies += ("bridge", "bridge_grid", "bridge_y", "bridge_grid_y")
+        for strategy in strategies:
+            pending = reserved.copy()
+            needed = reserved.copy()
+            for i in extras:
+                pending[i] = max(reserved[i], capacity//volumes[i]) if auto else remaining[i]
+            for i in manual_loose:
+                pending[i] = stack_capacity[i] if auto else remaining[i]
+            current, surfaces = _columns(template, pending, needed, sizes, scale, root,
+                                         base, limit, control, deck_only)
+            if any(needed[i] for i in manual):
+                return None
+            if not any(pending[c[0]] for c in automatic):
+                return current
+            for x, y, z, choice in _fill(root, base, limit, automatic, pending, False,
+                                         strategy, control, priority=needed, surfaces=surfaces, deck_only=deck_only,
+                                         columns=not template and project.optimization.layer_mode == "vertical"):
+                i, _, _, _, rotated = choice
+                current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
+                pending[i] -= 1
+                needed[i] = max(0, needed[i]-1)
+            if not any(needed):
+                if not extras and (template or not any(reserved)):
+                    return current
+                volume = sum(volumes[pos.item] for pos in current)
+                deck_area = sum(sizes[3*p.item]*sizes[3*p.item+1] for p in current if p.z == base/scale)
+                score = volume, deck_area, -footprint_area(project, [current], control)
+                if best_score is None or score > best_score:
+                    best, best_score = current, score
+                if volume >= capacity:
+                    break
+        return best
+
+    try:
+        while True:
+            control.checkpoint()
+            reserved = [0]*len(quantities)
+            space = capacity
+            current = []
+            for group in groups:
+                unit_volume = sum(volumes[i]*unit for i, unit in group.items())
+                high = space//unit_volume
+                for i, unit in group.items():
+                    if i in manual:
+                        high = min(high, stack_capacity[i]//unit)
+                if not auto:
+                    high = min(high, *(remaining[i]//unit for i, unit in group.items()))
+                low = 0
+                # Check the volume bound first. Regular grids often reach it.
+                copies = high
+                while low < high:
+                    control.checkpoint()
+                    candidate = reserved.copy()
+                    for i, unit in group.items():
+                        candidate[i] = copies*unit
+                    layout = trial(candidate)
+                    if layout is None:
+                        high = copies-1
+                    else:
+                        low = copies
+                        current = layout
+                    copies = (low+high+1)//2
+                for i, unit in group.items():
+                    reserved[i] = low*unit
+                space -= low*unit_volume
+            if any(auto or remaining[i] for i in loose):
+                current = trial(reserved, loose) or current
+            if not current:
+                break
+            if not template and project.optimization.layer_mode != "vertical":
+                current = _center_kit_load(project, current, control)
+                if support:
+                    current = support.improve(current)
+            pallets.append(current)
+            if auto or single:
+                break
+            for pos in current:
+                remaining[pos.item] -= 1
+            if len(pallets) == 1 or len(pallets) % 64 == 0:
+                control.progress(100*(total-sum(remaining))//total, f"Паллет с грузом: {len(pallets)}")
+            if not any(remaining):
+                break
+    except SearchStopped:
+        if control.cancelled:
+            raise
+    return pallets, remaining
+
+
+def _choose(choices, remaining, auto, length, width, height, strategy, reserved=None):
+    best = score = None
+    for choice in choices:
+        i, a, b, h, _ = choice
+        if (not auto and not remaining[i]) or a > length or b > width or h > height:
+            continue
+        count = (length//a) * (width//b)
+        volume = a*b*h
+        priority = volume
+        if strategy in ("grid", "bridge_grid", "bridge_grid_y"):
+            capacity = count * (height//h)
+            priority = volume * (capacity if auto else min(capacity, remaining[i]))
+        elif strategy == "height":
+            priority = h
+        elif strategy == "area":
+            priority = a*b
+        key = bool(reserved and reserved[i]), priority, volume, count, a
+        if score is None or key > score:
+            best, score = choice, key
+    return best
+
+
+def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None, surfaces=None, deck_only=(), columns=False):
+    tops = {}
+    for z, x, y, a, b in surfaces if surfaces is not None else [(base, *root)]:
+        if z < limit:
+            tops.setdefault(z, []).append((x, y, a, b))
+    levels = list(tops)
+    heapify(levels)
+    while levels:
+        control.checkpoint()
+        z = heappop(levels)
+        available = choices if z == base or not deck_only else [c for c in choices if c[0] not in deck_only]
+        spaces = tops.pop(z)
+        vertical = strategy in ("grid", "height")
+        if strategy != "original":
+            spaces = _surfaces(spaces, vertical, control)
+        if strategy.startswith("bridge") and not any(priority or ()):
+            spaces = _aligned_surfaces(spaces, strategy.endswith("_y"), control)
+        heapify(spaces)
+        while spaces:
+            control.checkpoint()
+            x, y, l, w = heappop(spaces)
+            choice = _choose(available, remaining, auto, l, w, limit-z, strategy, priority)
+            if choice is None:
+                continue
+            _, a, b, h, _ = choice
+            yield x, y, z, choice
+            if columns and choice[0] not in deck_only:
+                top = z+h
+                while top+h <= limit and (auto or remaining[choice[0]]):
+                    control.checkpoint()
+                    yield x, y, top, choice
+                    top += h
+            if l > a:
+                heappush(spaces, (x+a, y, l-a, w if vertical else b))
+            if w > b:
+                heappush(spaces, (x, y+b, a if vertical else l, w-b))
+            if not columns and z+h < limit:
+                if z+h not in tops:
+                    heappush(levels, z+h)
+                    tops[z+h] = []
+                tops[z+h].append((x, y, a, b))
+
+
+def _cover(surfaces, x, y, a, b, top, control):
+    """Raise the occupied footprint, keeping disjoint rectangles around it."""
+    result = []
+    for z, left, bottom, width, depth in surfaces:
+        control.checkpoint()
+        right, back = left+width, bottom+depth
+        x0, x1 = max(x, left), min(x+a, right)
+        y0, y1 = max(y, bottom), min(y+b, back)
+        if x0 >= x1 or y0 >= y1 or z >= top:
+            result.append((z, left, bottom, width, depth))
+            continue
+        if left < x0:
+            result.append((z, left, bottom, x0-left, depth))
+        if x1 < right:
+            result.append((z, x1, bottom, right-x1, depth))
+        if bottom < y0:
+            result.append((z, x0, bottom, x1-x0, y0-bottom))
+        if y1 < back:
+            result.append((z, x0, y1, x1-x0, back-y1))
+        result.append((top, x0, y0, x1-x0, y1-y0))
+    return result
+
+
+def _columns(template, pending, needed, sizes, scale, root, base, limit, control, deck_only):
+    """Keep the user's XY coordinates and orientation, even on a partial layer."""
+    surfaces = [(base, *root)]
+    current = []
+    active = list(enumerate(template))
+    tops = {}
+    level = 0
+    while active:
+        following = []
+        for index, piece in active:
+            control.checkpoint()
+            i = piece.item
+            h = sizes[3*i+2]
+            z = base + level*h
+            if not pending[i] or (level and z+h > limit):
+                continue
+            current.append(Placement(i, piece.x_mm, piece.y_mm, z/scale, piece.rotated,
+                                     piece.half_turned, piece.flipped))
+            pending[i] -= 1
+            needed[i] = max(0, needed[i]-1)
+            tops[index] = z+h
+            if i not in deck_only:
+                following.append((index, piece))
+        active = following
+        level += 1
+    for piece in template:
+        pending[piece.item] = 0
+    if not any(pending):
+        return current, []
+    for index, top in tops.items():
+        piece = template[index]
+        a, b = sizes[3*piece.item:3*piece.item+2]
+        if piece.rotated:
+            a, b = b, a
+        x, y = (int(Decimal(str(v))*scale) for v in (piece.x_mm, piece.y_mm))
+        surfaces = _cover(surfaces, x, y, a, b, top, control)
+    return current, surfaces
+
+
+def repeat_layer(project, template, *, control):
+    return pack(project, control=control, template=tuple(template))
+
+def repeat_current(project, pallets, number, template, *, control):
+    """Replace one physical pallet, keeping other pallets and their stock reserved."""
+    from collections import Counter
+
+    group = project.order[template[0].item].group
+    ids = [i for i, row in enumerate(project.order) if row.group == group]
+    local = {i: j for j, i in enumerate(ids)}
+    if any(piece.item not in local for piece in template):
+        raise ValueError("На одной паллете разрешена только одна группа.")
+    reserved = Counter()
+    for n, pallet in enumerate(pallets, 1):
+        control.checkpoint()
+        if n != number:
+            reserved.update(pos.item for pos in pallet)
+    subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
+    available = [max(0, project.order[i].quantity-reserved[i]) for i in ids]
+    layer = tuple(replace(piece, item=local[piece.item]) for piece in template)
+    result, _ = _pack_group(subset, control=control, template=layer, available=available)
+    control.checkpoint()
+    if not result or not set(local[p.item] for p in template).issubset(pos.item for pos in result[0]):
+        raise ValueError("Не хватает свободных пачек или полного комплекта для выбранного слоя. "
+                         "Прежняя раскладка сохранена.")
+    updated = list(pallets)
+    updated[number-1] = [replace(pos, item=ids[pos.item]) for pos in result[0]]
+    return updated, None

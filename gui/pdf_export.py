@@ -1,0 +1,103 @@
+"""PDF menu for the current pallet, mixed pallet and vehicle."""
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
+
+from gui.pallet_export import selected_card, selected_data, selected_mixed_card, selected_mixed_data
+from gui.truck_export import production_card
+from reports.layers import layer_documents
+from reports.pdf import save_pdf
+from reports.names import export_name
+from reports.steps import step_documents
+
+
+def documents(window, kind):
+    if kind == "truck":
+        yield production_card(window)
+    elif kind in ("single", "layers", "single_set"):
+        if kind != "layers":
+            yield selected_card(window)
+        if kind != "single":
+            data, copies = selected_data(window)
+            for _, doc in layer_documents(data, copies=copies, warning=window.card_warning, sheet=window.sheet):
+                yield doc
+    elif kind in ("mixed", "steps", "mixed_set"):
+        page = window.mixed_page
+        if kind != "steps":
+            yield selected_mixed_card(page)
+        if kind != "mixed":
+            for _, doc in step_documents(selected_mixed_data(page), window.project, sheet=window.sheet):
+                yield doc
+    else:
+        raise ValueError("Неизвестный вид документа.")
+
+
+def document_menu(window, file_menu, label, handler):
+    menu = file_menu.addMenu(label)
+    single, mixed = window.pallet_page, window.mixed_page
+    entries = [
+        ("single", "Карта укладки", single.export_card),
+        ("layers", "Послойные схемы", single.export_layers),
+        ("single_set", "Карта и послойные схемы", single.export_layers),
+        ("mixed", "Карта сборной паллеты", mixed.export_card),
+        ("steps", "Шаги укладки сборной паллеты", mixed.export_steps),
+        ("mixed_set", "Карта и шаги укладки сборной паллеты", mixed.export_steps),
+        ("truck", "Карта загрузки автомобиля", window.truck_page.export_card),
+    ]
+    actions = []
+    for kind, title, button in entries:
+        if kind in ("mixed", "truck"):
+            menu.addSeparator()
+        action = menu.addAction(title+"…")
+        action.setData(kind)
+        action.setEnabled(False)
+        action.triggered.connect(lambda checked=False, k=kind, t=title: handler(window, k, t))
+        actions.append((action, button))
+
+    def refresh():
+        for action, button in actions:
+            action.setEnabled(button.isEnabled())
+
+    menu.aboutToShow.connect(refresh)
+    return menu
+
+
+def export_dialog(window, kind, title):
+    dialog = QFileDialog(window, "Экспорт PDF", "", "Документ PDF (*.pdf)")
+    dialog.setAcceptMode(QFileDialog.AcceptSave)
+    dialog.setDefaultSuffix("pdf")
+    document = "Загрузка автомобиля" if kind == "truck" else title
+    if kind in ("mixed", "mixed_set", "steps"):
+        document += f" № {window.mixed_page.shown}"
+    dialog.selectFile(export_name(window.project.name, document) + ".pdf")
+    try:
+        if not dialog.exec():
+            return
+        path = Path(dialog.selectedFiles()[0])
+    finally:
+        dialog.deleteLater()
+    if path.suffix.lower() != ".pdf":
+        QMessageBox.warning(window, "Экспорт PDF", "Укажите имя файла с расширением .pdf.")
+        return
+    progress = QProgressDialog("Подготовка PDF", "Отмена", 0, 0, window)
+    progress.setWindowModality(Qt.WindowModal)
+    progress.setAutoReset(False)
+    progress.setMinimumDuration(0)
+
+    def update(done, total):
+        if not done:
+            progress.setRange(0, total)
+        progress.setLabelText(f"Записано листов   {done} из {total}")
+        progress.setValue(done)
+        return not progress.wasCanceled()
+
+    try:
+        progress.show()
+        saved = save_pdf(path, documents(window, kind), update)
+        window.statusBar().showMessage(f"PDF сохранён: {path}" if saved else "Экспорт отменён.")
+    except Exception as exc:
+        QMessageBox.warning(window, "Не удалось сохранить PDF", str(exc))
+    finally:
+        progress.close()
+        progress.deleteLater()

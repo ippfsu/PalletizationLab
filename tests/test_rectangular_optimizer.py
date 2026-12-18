@@ -161,8 +161,12 @@ def test_minimum_support_validation():
         run(minimum_support_percent=101)
 
 
-def test_half_turn_fallback_centers_layer_and_uses_50_percent_support():
-    best = run(pallet_length_mm=400, pallet_width_mm=500,
+def test_half_turn_fallback_centers_layer_and_uses_50_percent_support(monkeypatch):
+    # Isolate the fallback even when a regular pair also meets the lower threshold.
+    from optimization import rectangular
+    monkeypatch.setattr(rectangular, "_make_layer_schedule",
+                        lambda base, others, n, *args, **kw: ([base]*n, 100., False))
+    best = run(minimum_support_percent=50, pallet_length_mm=400, pallet_width_mm=500,
                bundle_length_mm=300, bundle_width_mm=200)[0]
     a, b = best.layer_placements[:2]
     assert best.alternating_used
@@ -175,10 +179,12 @@ def test_half_turn_fallback_centers_layer_and_uses_50_percent_support():
 
 
 def test_half_turn_fallback_keeps_identical_layers_when_support_is_below_50_percent():
-    best = run(pallet_length_mm=300, pallet_width_mm=500,
-               bundle_length_mm=200, bundle_width_mm=150)[0]
-    assert not best.alternating_used
-    assert all(layer == best.placements for layer in best.layer_placements)
+    compact, sparse = run(pallet_length_mm=300, pallet_width_mm=500,
+                          bundle_length_mm=200, bundle_width_mm=150)[:2]
+    assert compact.bundles_per_layer == sparse.bundles_per_layer == 4
+    assert compact.footprint_area == 120000 and sparse.footprint_area == 150000
+    assert not sparse.alternating_used
+    assert all(layer == sparse.placements for layer in sparse.layer_placements)
 
 
 def test_half_turn_preserves_dxf_orientation_information_for_a_single_bundle():
@@ -256,11 +262,20 @@ def test_expired_deadline_returns_no_unverified_result():
 def test_compact_cycle_round_trip_keeps_half_turn_and_reuses_layers():
     from optimization.rectangular import RectPackingVariant
 
-    best = run(pallet_length_mm=400, pallet_width_mm=500,
-               bundle_length_mm=300, bundle_width_mm=200)[0]
+    best = run(pallet_length_mm=400, pallet_width_mm=300)[0]
+    assert best.layer_placements[1][0].half_turned
     data = best.to_dict(compact=True)
     assert len(data["layer_cycle"]) == 2
     assert "layer_placements" not in data
     restored = RectPackingVariant.from_dict(data)
     assert restored.to_dict() == best.to_dict()
     assert restored.layer_placements[0] is restored.layer_placements[2]
+
+@pytest.mark.parametrize("objective", ["max_boxes", "max_density"])
+@pytest.mark.parametrize("alternate", [True, False])
+def test_equal_load_prefers_smallest_envelope(objective, alternate):
+    first, second = run(bundle_length_mm=250, bundle_width_mm=150,
+                        objective=objective, alternate_layers=alternate)[:2]
+    assert first.bundles_per_layer == second.bundles_per_layer == 24
+    assert first.footprint_area == 900000 < second.footprint_area
+    assert first.name == "Вариант 1"

@@ -1,6 +1,7 @@
 """3D viewport adapter. Uses PyVistaQt when installed; otherwise shows a clear placeholder."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -11,8 +12,18 @@ from PySide6.QtWidgets import (
     QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from reports.names import export_name
 from visualization.pallet_scene import PalletScene
 from visualization.view_controls import export_pallet_png, rotate_camera
+
+
+PALLET_COLOR = "#d4ae7f"
+
+
+def _bundle_fill(color: str) -> str:
+    """Blend 30% white into 3D fills while keeping the shared 2D palette intact."""
+    channels = bytes.fromhex(color.removeprefix("#"))
+    return "#" + bytes(round(value + (255 - value) * 0.30) for value in channels).hex()
 
 
 class LayerSelector(QSpinBox):
@@ -33,6 +44,7 @@ class Viewport(QFrame):
         self._label.setStyleSheet("color:#d7e0e9; font-size:14px; background:transparent;")
         self._layout.addWidget(self._label)
         self.plotter = None
+        self.full_scene = None
         self.drawn_pallet = None
         self.add_controls()
         try:
@@ -106,7 +118,11 @@ class Viewport(QFrame):
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
         dialog.setDefaultSuffix("png")
-        dialog.selectFile("Укладка.png")
+        window = self.window()
+        project = getattr(window, "project", None)
+        mixed = getattr(window, "mixed_page", None)
+        title = f"3D-вид сборной паллеты № {mixed.shown}" if mixed and mixed.view is self else "3D-вид паллеты"
+        dialog.selectFile(export_name(project.name if project else "Заказ", title) + ".png")
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         filename = Path(dialog.selectedFiles()[0])
@@ -122,8 +138,8 @@ class Viewport(QFrame):
     def _build_demo_scene(self, pv):
         pallet = pv.Box(bounds=(0, 1200, 0, 800, 0, 140))
         bundle = pv.Box(bounds=(80, 480, 80, 380, 140, 340))
-        self.plotter.add_mesh(pallet, color="#b88b55", show_edges=True)
-        self.plotter.add_mesh(bundle, color="#d5dce3", show_edges=True)
+        self.plotter.add_mesh(pallet, color=PALLET_COLOR, show_edges=True)
+        self.plotter.add_mesh(bundle, color=_bundle_fill("#d5dce3"), show_edges=True)
         self.plotter.add_axes()
         self.plotter.set_background("#202833")
         self.plotter.view_isometric()
@@ -131,6 +147,7 @@ class Viewport(QFrame):
 
 
     def clear_layout(self):
+        self.full_scene = None
         self.drawn_pallet = None
         self.controls.setVisible(False)
         if self.plotter is not None:
@@ -140,6 +157,10 @@ class Viewport(QFrame):
             self._label.setText("Схема укладки отсутствует")
 
     def show_pallet_scene(self, scene):
+        self.full_scene = scene
+        with QSignalBlocker(self.layer_selector):
+            self.layer_selector.setRange(0, scene.layers)
+            self.layer_selector.setValue(0)
         if self.plotter is None:
             self._label.setText(
                 "3D-отображение требует установленного PyVista/VTK.\n"
@@ -147,9 +168,6 @@ class Viewport(QFrame):
             )
             return
         self.drawn_pallet = draw_pallet_scene(self.plotter, scene)
-        with QSignalBlocker(self.layer_selector):
-            self.layer_selector.setRange(0, scene.layers)
-            self.layer_selector.setValue(0)
         self.controls.setVisible(True)
 
     def closeEvent(self, event):
@@ -172,7 +190,8 @@ class DrawnPallet:
             visible = True
             if number:
                 elevations = batch.origins[:, 2]
-                z = self.scene.pallet_size[2] + (number - 1) * self.scene.bundle_height_mm
+                z = (self.scene.elevations[number - 1] if self.scene.elevations else
+                     self.scene.pallet_size[2] + (number - 1) * self.scene.bundle_height_mm)
                 first = elevations.searchsorted(z)
                 last = elevations.searchsorted(z, side="right")
                 visible = bool(last > first)
@@ -187,6 +206,17 @@ class DrawnPallet:
         if self.caption is not None:
             self.caption.SetVisibility(number == 0)
         plotter.reset_camera()
+
+def _caption_font():
+    """VTK's built-in fonts omit Cyrillic glyphs."""
+    windows = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    for path in (windows / "arial.ttf", windows / "segoeui.ttf",
+                 Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                 Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf")):
+        if path.is_file():
+            return str(path)
+    return None
+
 
 def draw_pallet_scene(plotter, scene):
     """Submit each orientation as one instanced draw, then present one frame."""
@@ -211,26 +241,28 @@ def draw_pallet_scene(plotter, scene):
     groups = []
     for batch in scene.batches:
         points = pv.PolyData(batch.origins, force_float=False)
+        fill = _bundle_fill(batch.color)
         if batch.size is not None:
             x, y, z = batch.size
             mesh = pv.Box(bounds=(0, x, 0, y, 0, z))
-            actors = [bundle_actor(points, mesh, "#d5dce3", show_edges=True)]
+            actors = [bundle_actor(points, mesh, fill, show_edges=True)]
         else:
             vertices, faces, lines = batch.mesh
-            actors = [bundle_actor(points, pv.PolyData(vertices, faces), "#d5dce3"),
+            actors = [bundle_actor(points, pv.PolyData(vertices, faces), fill),
                       bundle_actor(points, pv.PolyData(vertices, lines=lines), "#8795a5")]
         groups.append((batch, points, actors))
 
     length, width, base = scene.pallet_size
     pallet = pv.Box(bounds=(0, length, 0, width, 0, max(1.0, base)))
     plotter.clear()
-    pallet_actor = plotter.add_mesh(pallet, color="#b88b55", show_edges=True, render=False)
+    pallet_actor = plotter.add_mesh(pallet, color=PALLET_COLOR, show_edges=True, render=False)
     for _, _, actors in groups:
         for actor in actors:
             plotter.add_actor(actor, reset_camera=False, render=False)
     caption = None
     if scene.caption:
-        caption = plotter.add_text(scene.caption, position="lower_left", font_size=9, color="white", render=False)
+        caption = plotter.add_text(scene.caption, position="lower_left", font_size=9,
+                                   color="white", font_file=_caption_font(), render=False)
     plotter.add_axes()
     plotter.set_background("#202833")
     plotter.view_isometric(render=False)
