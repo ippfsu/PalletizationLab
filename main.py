@@ -145,6 +145,7 @@ class MainWindow(QMainWindow):
         self.exit_action.triggered.connect(self.close)
         for action in (self.new_action, self.open_action, self.save_action, self.save_as_action):
             file_menu.addAction(action)
+        from gui.batch import batch_dialog
         from gui.page_setup import configure
         from gui.pdf_export import document_menu, export_dialog
         from gui.preview import preview_dialog
@@ -156,6 +157,8 @@ class MainWindow(QMainWindow):
         self.sheet_action.triggered.connect(lambda: configure(self))
         self.preview_menu = document_menu(self, file_menu, "Просмотр и печать", preview_dialog)
         self.pdf_menu = document_menu(self, file_menu, "Экспорт PDF", export_dialog)
+        self.batch_action = file_menu.addAction("Пакетный экспорт…")
+        self.batch_action.triggered.connect(lambda: batch_dialog(self))
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
         menu = self.menuBar().addMenu("Настройки")

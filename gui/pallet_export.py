@@ -23,6 +23,11 @@ def selected_data(window):
     if (window.box_template is None or not boxes or scene is None or
             project.results.get("single_v1") != single_key(project)):
         raise ValueError("Параметры изменились. Пересчитайте паллету.")
+    return order_data(window, boxes, scene)
+
+
+def order_data(window, boxes, scene):
+    page, project = window.pallet_page, window.project
     plan = window.box_plan
     last = boxes != plan.template.boxes
     copies = plan.quantity // plan.template.boxes if plan.quantity and not last else 1
@@ -60,16 +65,24 @@ def selected_mixed_data(page):
         raise ValueError("Исходные данные изменились. Пересчитайте сборный груз.")
     number = page.shown
     data = next(mixed_pallets(project, page.pallets, selected=number))
+    check_mixed(page, data, scene)
+    return data
+
+
+def check_mixed(page, data, scene):
+    number = data.number
     if (data.boxes != page.loads[number-1].boxes or len(data.positions) != scene.bundle_count
             or data.levels != scene.elevations):
         raise ValueError("Состав не совпадает с расчётом. Пересчитайте сборный груз.")
-    return data
 
 
 def selected_mixed_card(page):
     data = selected_mixed_data(page)
+    return mixed_document(page, data, _picture(page.view.full_scene), page.view.layer_selector.value() or 1)
+
+
+def mixed_document(page, data, picture, level=1, copies=1):
     project = page.window.project
-    scene = page.view.full_scene
     number = data.number
     counts = Counter(p.item for p in data.positions)
     warnings = [f"Неполный комплект № {kit}." for kit in incomplete(requirements(project), counts)]
@@ -77,7 +90,7 @@ def selected_mixed_card(page):
     threshold = project.optimization.minimum_support_percent
     if contact and contact[0]*100 + 1e-7 < threshold:
         warnings.append(f"Опора ниже {threshold:g} % на высоте {contact[1]:g} мм.")
-    return mixed_card(data, _picture(scene), level=page.view.layer_selector.value() or 1,
+    return mixed_card(data, picture, level=level, copies=copies,
                       group=project.order[data.parts[0].item].group, warning=" ".join(warnings),
                       sheet=page.window.sheet)
 

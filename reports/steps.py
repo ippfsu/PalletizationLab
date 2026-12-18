@@ -76,7 +76,7 @@ def installation(data, project):
     return replace(data, positions=tuple(poses))
 
 
-def step_documents(data, project, *, sheet=Sheet()):
+def step_documents(data, project, *, copies=1, sheet=Sheet()):
     data = installation(data, project)
     view = TopView(data)
     levels = data.levels
@@ -85,6 +85,8 @@ def step_documents(data, project, *, sheet=Sheet()):
     warning = "".join(f" Неполный комплект № {k}." for k in kits)
     colors = {f"{i+1:02d}": QColor(mixed_color(i)).lighter(125) for i in parts}
     docs = []
+    pallet = (f"Паллета № {data.number}" if copies == 1
+              else f"Паллеты № {data.number}–{data.number+copies-1}")
     top = data.base_mm[2]
     for n, z in enumerate(levels, 1):
         layer = view.layers[z]
@@ -107,7 +109,7 @@ def step_documents(data, project, *, sheet=Sheet()):
         if short:
             footer += "\nШтриховка — выбранное место неполной пачки."
         footer += "\nПроверена геометрия укладки. Прочность и устойчивость требуют отдельной проверки." + warning
-        doc = Document(f"Шаг {n} из {len(levels)}   /   Паллета № {data.number}", subtitle,
+        doc = Document(f"Шаг {n} из {len(levels)}   /   {pallet}", subtitle,
                        [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
                         ("Пачек", 1.5), ("Коробок", 1.9)], rows,
                        figure=dimensioned_figure(view, z, step_height=top), min_figure=1000,

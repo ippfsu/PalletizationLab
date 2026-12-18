@@ -27,7 +27,7 @@ def composition(data):
     yield ("", "Итого на паллете", "", "", len(data.positions), data.boxes)
 
 
-def mixed_card(data, picture, *, level=1, group=1, warning="", sheet=Sheet()):
+def mixed_card(data, picture, *, level=1, group=1, copies=1, warning="", sheet=Sheet()):
     levels = data.levels
     if not 1 <= level <= len(levels) or picture.isNull():
         raise ValueError("Выберите паллету с рассчитанной раскладкой.")
@@ -47,7 +47,9 @@ def mixed_card(data, picture, *, level=1, group=1, warning="", sheet=Sheet()):
     if warning:
         footer += "\nВнимание! " + warning
     colors = {f"{p.item+1:02d}": QColor(mixed_color(p.item)).lighter(125) for p in data.parts}
-    return Document(f"Сборная паллета № {data.number}   /   Группа {group}", data.project,
+    title = (f"Сборная паллета № {data.number}" if copies == 1
+             else f"Сборные паллеты № {data.number}–{data.number+copies-1}")
+    return Document(f"{title}   /   Группа {group}", data.project,
                     [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
                      ("Пачек", 1.5), ("Коробок", 1.9)], composition(data),
                     figure=card_figure(picture, facts, caption, dimensioned_figure(view, z)),
