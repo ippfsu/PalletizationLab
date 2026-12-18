@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, Q
 from PySide6.QtCore import Qt
 
 from storage.results import inputs, read_mixed
-from gui.workspace import ALTERNATE_TIP, LOSS_TIP, NoWheelComboBox, layer_modes
+from gui.workspace import ALTERNATE_TIP, LOSS_TIP, NoWheelComboBox, layer_modes, number
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, excess
-from models.project import OrderItem
+from models.project import GroupLimits, OrderItem
 from optimization.balance import Balance
 from optimization.mixed import pack, repeat_layer, repeat_current
 from optimization.truck import mixed_load
@@ -32,7 +32,7 @@ class MixedPage(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Задайте паллету и пачку на вкладке «Паллетизация», затем добавьте пачку в заказ. "
                                 "Для изменения размеров замените строку текущей пачкой."))
-        tip = QLabel("Каждая группа начинается с новой паллеты. Комплекты действуют внутри группы. "
+        tip = QLabel("Высота и свесы меняются для всей группы. Группы укладываются раздельно. Комплекты действуют внутри группы. "
                      "«Макс» — поровну на каждой паллете. Для другой пропорции укажите числа.")
         tip.setWordWrap(True)
         layout.addWidget(tip)
@@ -105,17 +105,20 @@ class MixedPage(QWidget):
         split = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(split)
         self.info.setWordWrap(True)
-        self.table = QTableWidget(0, 13)
+        self.table = QTableWidget(0, 17)
         self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ, пачек",
                                               "На паллете", "Всего уложено", "Остаток",
                                               "Комплект №", "Пачек в комплекте", "Группа №",
-                                              "Заказ, коробок", "Уложено коробок", "Геометрия"])
+                                              "Заказ, коробок", "Уложено коробок", "Геометрия",
+                                              "Макс. высота", "Свес Д", "Свес Ш", "Раздельно"])
         header = self.table.horizontalHeader()
         header.moveSection(7, 4)
         header.moveSection(8, 5)
         header.moveSection(9, 3)
         header.moveSection(10, 4)
         header.moveSection(12, 1)
+        for col in range(13, 17):
+            header.moveSection(header.visualIndex(col), header.visualIndex(9) + col-12)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.itemChanged.connect(self.rename)
@@ -125,7 +128,13 @@ class MixedPage(QWidget):
         split.setSizes([200, 500])
 
     def load(self):
-        self.rows = self.window.project.order
+        project = self.window.project
+        self.rows = project.order
+        page = self.window.pallet_page
+        limits = GroupLimits(page.max_height.value(), page.max_overhang.value(),
+                             page.width_overhang.value() if page.split_overhang.isChecked() else None)
+        for row in self.rows:
+            project.group_limits.setdefault(str(row.group), limits)
         with QSignalBlocker(self.auto):
             self.auto.setChecked(self.window.project.auto_quantity)
         self.refresh()
@@ -170,12 +179,20 @@ class MixedPage(QWidget):
                             defaults["kit"], defaults["per_kit"])
             if project.box_quantity:
                 row.set_boxes(project.box_quantity)
+            limits = project.pallet.limits()
+            used = {r.group for r in self.rows}
+            matches = [g for g in used if project.group_pallet(g).limits() == limits]
+            if matches:
+                row.group = min(matches)
+            else:
+                row.group = next(g for g in range(1, 1000001) if g not in used)
+                project.group_limits[str(row.group)] = limits
             self.rows.append(row)
             if from_pallet:
                 self.auto.setChecked(False)
                 self.window.statusBar().showMessage(
                     f"В сборный груз добавлено · {name} · пачек {row.quantity} · "
-                    f"коробок {row.boxes_for(row.quantity)} · всего позиций {len(self.rows)}")
+                    f"коробок {row.boxes_for(row.quantity)} · группа № {row.group} · всего позиций {len(self.rows)}")
         self.refresh()
 
     def duplicate(self):
@@ -231,9 +248,23 @@ class MixedPage(QWidget):
                 self.table.setCellWidget(i, 3, qty)
                 group = QSpinBox()
                 group.setRange(1, 1000000)
+                group.setKeyboardTracking(False)
                 group.setValue(row.group)
                 group.valueChanged.connect(partial(self.change_group, row))
                 self.table.setCellWidget(i, 9, group)
+                for col in (13, 14, 15):
+                    field = number(1)
+                    if col != 13:
+                        field.setMinimum(-100000)
+                    field.setKeyboardTracking(False)
+                    field.setToolTip("Для всей группы. Высота включает основание. Отрицательный свес задаёт отступ.")
+                    field.valueChanged.connect(partial(self.change_limits, i))
+                    self.table.setCellWidget(i, col, field)
+                separate = QCheckBox()
+                separate.setToolTip("Раздельные свесы по осям паллеты для всех позиций группы")
+                separate.toggled.connect(partial(self.change_limits, i))
+                self.table.setCellWidget(i, 16, separate)
+                self.show_limits(i)
                 self.cell(i, 10, row.boxes_for(row.quantity))
                 kit = QSpinBox()
                 kit.setRange(0, 1000000)
@@ -269,8 +300,34 @@ class MixedPage(QWidget):
         row.per_kit = value
         self.reset_result()
 
+    def show_limits(self, index):
+        deck = self.window.project.group_pallet(self.rows[index].group)
+        split = deck.width_overhang_mm is not None
+        for col, value in enumerate((deck.max_total_height_mm, deck.max_overhang_mm, deck.overhang_y), 13):
+            field = self.table.cellWidget(index, col)
+            with QSignalBlocker(field):
+                field.setValue(value)
+            field.setEnabled(col != 15 or split)
+        check = self.table.cellWidget(index, 16)
+        with QSignalBlocker(check):
+            check.setChecked(split)
+
+    def change_limits(self, index, _):
+        group = self.rows[index].group
+        height, x, y, split = (self.table.cellWidget(index, c) for c in range(13, 17))
+        self.window.project.group_limits[str(group)] = GroupLimits(
+            height.value(), x.value(), y.value() if split.isChecked() else None)
+        for i, row in enumerate(self.rows):
+            if row.group == group:
+                self.show_limits(i)
+        self.reset_result()
+
     def change_group(self, row, value):
+        project = self.window.project
+        if not any(other.group == value for other in self.rows):
+            project.group_limits[str(value)] = project.group_pallet(row.group).limits()
         row.group = value
+        self.show_limits(next(i for i, other in enumerate(self.rows) if other is row))
         self.reset_result()
 
     def change_quantity(self, i, row, value):
@@ -320,12 +377,11 @@ class MixedPage(QWidget):
             QMessageBox.information(self, "Заказ", "Добавьте хотя бы одну пачку.")
             return
         project = deepcopy(self.window._collect_from_widgets())
-        if self.pallets and project.pallet != self.snapshot.pallet:
-            QMessageBox.warning(self, "Заказ", "Параметры паллеты изменились. Пересчитайте заказ.")
-            return
         number = self.selector.value() if self.pallets else 1
         pallets = list(self.pallets) or [[]]
         try:
+            if self.pallets and inputs(project, mixed=True) != self.input_key:
+                raise ValueError("Исходные данные изменились. Пересчитайте заказ.")
             reserved = Counter(pos.item for n, pallet in enumerate(pallets, 1)
                                if n != number for pos in pallet)
             dialog = MixedDialog(project, pallets[number-1], self, reserved=reserved)

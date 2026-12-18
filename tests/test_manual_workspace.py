@@ -387,7 +387,7 @@ def test_repeated_manual_order_feeds_truck(monkeypatch):
     window = MainWindow()
     page = window.mixed_page
     page.add()
-    window.pallet_page.max_overhang.setValue(150)
+    page.table.cellWidget(0, 14).setValue(150)
     page.table.cellWidget(0, 3).setValue(17)
 
     def edit(dialog):

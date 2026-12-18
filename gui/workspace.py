@@ -121,7 +121,7 @@ class PalletWorkspace(QWidget):
         self.max_height = number(1800)
         self.max_overhang = NoWheelDoubleSpinBox()
         self.max_overhang.setRange(-100000, 100000)
-        self.max_overhang.setToolTip("Минус задаёт отступ от каждого края паллеты. Например, −20 мм оставляет по 20 мм с каждой стороны.")
+        self.max_overhang.setToolTip("Отрицательное значение задаёт обязательный отступ от края.")
         self.max_overhang.setDecimals(2)
         self.max_overhang.setValue(0)
         self.max_overhang.setSuffix(" мм")
@@ -130,7 +130,25 @@ class PalletWorkspace(QWidget):
         form.addRow("Ширина", self.pallet_width)
         form.addRow("Высота основания", self.base_height)
         form.addRow("Макс. общая высота", self.max_height)
-        form.addRow("Разрешить свес до", self.max_overhang)
+        self.split_overhang = QCheckBox("Раздельно по длине и ширине")
+        self.width_overhang = number(1)
+        self.width_overhang.setRange(-100000, 100000)
+        self.width_overhang.setToolTip("Минус задаёт обязательный отступ спереди и сзади.")
+        form.addRow("Свес", self.max_overhang)
+        form.addRow("Свес по ширине", self.width_overhang)
+        form.addRow(self.split_overhang)
+
+        def sync_overhang():
+            separate = self.split_overhang.isChecked()
+            form_pallet.labelForField(self.max_overhang).setText("Свес по длине" if separate else "Свес")
+            form_pallet.setRowVisible(self.width_overhang, separate)
+            if not separate:
+                self.width_overhang.setValue(self.max_overhang.value())
+
+        form_pallet = form
+        self.max_overhang.valueChanged.connect(sync_overhang)
+        self.split_overhang.toggled.connect(sync_overhang)
+        sync_overhang()
         left_layout.addWidget(pallet_box)
 
         bundle_box = QGroupBox("Параметры пачки")
@@ -314,7 +332,9 @@ class PalletWorkspace(QWidget):
         self.pallet_width.setValue(project.pallet.width_mm)
         self.base_height.setValue(project.pallet.base_height_mm)
         self.max_height.setValue(project.pallet.max_total_height_mm)
-        self.max_overhang.setValue(getattr(project.pallet, "max_overhang_mm", 0.0))
+        self.max_overhang.setValue(project.pallet.max_overhang_mm)
+        self.split_overhang.setChecked(project.pallet.width_overhang_mm is not None)
+        self.width_overhang.setValue(project.pallet.overhang_y)
         mode_index = self.bundle_mode.findData(project.bundle.mode)
         self.bundle_mode.setCurrentIndex(mode_index if mode_index >= 0 else 1)
         self.mirror_enabled.setChecked(project.bundle.mirror_enabled)
@@ -341,6 +361,7 @@ class PalletWorkspace(QWidget):
         project.pallet.base_height_mm = self.base_height.value()
         project.pallet.max_total_height_mm = self.max_height.value()
         project.pallet.max_overhang_mm = self.max_overhang.value()
+        project.pallet.width_overhang_mm = self.width_overhang.value() if self.split_overhang.isChecked() else None
         project.bundle.mirror_enabled = self.mirror_enabled.isChecked()
         project.bundle.mode = self.bundle_mode.currentData()
         project.bundle.box_length_mm = self.box_length.value()

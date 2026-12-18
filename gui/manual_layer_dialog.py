@@ -470,7 +470,7 @@ class ManualLayerDialog(QDialog):
             self.guides.append(guide)
 
     def redraw(self):
-        background = (self.layer.z, self.above.isChecked(), getattr(self.layer, "independent", None))
+        background = (self.layer.z, self.layer.envelope.bounds, self.above.isChecked(), getattr(self.layer, "independent", None))
         rebuild = getattr(self, "background_key", None) != background
         if rebuild:
             self.rebuild_background()

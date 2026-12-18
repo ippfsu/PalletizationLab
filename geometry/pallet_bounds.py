@@ -2,9 +2,11 @@
 from math import isfinite
 
 
-def working_size(length, width, allowance):
-    if not isfinite(allowance):
+def working_size(length, width, allowance, allowance_y=None):
+    if allowance_y is None:
+        allowance_y = allowance
+    if not isfinite(allowance) or not isfinite(allowance_y):
         raise ValueError("Проверьте значение свеса.")
-    if allowance < 0 and -2 * allowance >= min(length, width):
-        raise ValueError("Отступ должен быть меньше половины меньшей стороны паллеты.")
-    return length + 2 * allowance, width + 2 * allowance
+    if -2 * allowance >= length or -2 * allowance_y >= width:
+        raise ValueError("Отступ должен быть меньше половины соответствующей стороны паллеты.")
+    return length + 2 * allowance, width + 2 * allowance_y

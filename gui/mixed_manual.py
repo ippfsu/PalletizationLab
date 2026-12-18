@@ -19,7 +19,10 @@ class MixedDialog(ManualLayerDialog):
         layer = MixedLayer(project, positions)
         # Resolve files before interactive edits so missing DXFs fail at open.
         for i in range(len(project.order)):
+            layer.active_item = i
+            _ = layer.envelope
             layer.profile(Piece(0, 0, item=i))
+        layer.active_item = 0
         super().__init__(layer, parent)
         self.setWindowTitle("Ручная смешанная раскладка — вид сверху")
         self.resize(940, 700)
@@ -153,6 +156,8 @@ class MixedDialog(ManualLayerDialog):
         self.refresh_after_edit("Серым показаны пачки снизу.")
 
     def choose_type(self, index):
+        self.layer.active_item = index
+        self.redraw()
         if self.pending:
             self.start_placement(False)
 

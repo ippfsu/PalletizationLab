@@ -30,6 +30,10 @@ class Dimensions:
     limit: float
     base_height: float
     total_height: float
+    width_limit: float | None = None
+
+    def allowance(self, index):
+        return self.limit if index < 2 or self.width_limit is None else self.width_limit
 
     @property
     def margins(self):
@@ -39,6 +43,8 @@ class Dimensions:
 
     @property
     def requirement(self):
+        if self.width_limit is not None and self.width_limit != self.limit:
+            return f"Свес (+) / отступ (−)   Д {mm(self.limit)} · Ш {mm(self.width_limit)} мм"
         if self.limit < 0:
             return f"Отступ от каждого края не менее {mm(-self.limit)} мм"
         if self.limit > 0:
@@ -50,7 +56,8 @@ class Dimensions:
         if abs(value) <= EPS:
             return "по краю"
         # Preserve the difference if rounding would conceal a boundary violation.
-        if value < -self.limit - EPS and mm(abs(value)) == mm(abs(self.limit)):
+        limit = self.allowance(index)
+        if value < -limit - EPS and mm(abs(value)) == mm(abs(limit)):
             number = f"{abs(value):.7f}".rstrip("0").rstrip(".").replace(".", ",")
         else:
             number = mm(abs(value))
@@ -68,7 +75,7 @@ def measure(view: TopView, elevation=None):
         raise ValueError("Нет пачек для измерения.")
     data = view.data
     return Dimensions(cargo, QRectF(view.deck), data.overhang_limit_mm,
-                      data.base_mm[2], data.height_mm)
+                      data.base_mm[2], data.height_mm, data.width_overhang_mm)
 
 
 def _label(painter, rect, text, color, bold=False):
@@ -156,7 +163,7 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
                     row = QRectF(x, y+70*i, w, 70)
                     painter.fillRect(row, QColor(styles.STRIPE if i % 2 else styles.HEADER))
                     _label(painter, row.adjusted(0, 0, -w*0.6, 0), side, styles.MUTED)
-                    failed = dims.margins[i] < -dims.limit - EPS
+                    failed = dims.margins[i] < -dims.allowance(i) - EPS
                     text = ("! " if failed else "") + dims.side(i)
                     _label(painter, row.adjusted(w*0.4, 0, 0, 0), text, "#963710" if failed else styles.INK, True)
                 _label(painter, QRectF(x, y+300, w, 60), dims.requirement, styles.INK)
@@ -169,7 +176,7 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
             for i, side in enumerate(SIDES):
                 col = QRectF(x+i*w/4, y, w/4, 56)
                 _label(painter, col, side, styles.MUTED)
-                failed = dims.margins[i] < -dims.limit - EPS
+                failed = dims.margins[i] < -dims.allowance(i) - EPS
                 text = ("! " if failed else "") + dims.side(i)
                 _label(painter, col.translated(0, 52), text, "#963710" if failed else styles.INK, True)
             _label(painter, QRectF(x, y+127, w, 60), dims.requirement, styles.INK)

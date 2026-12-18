@@ -23,8 +23,9 @@ def installation(data, project):
     """
     length, width, base = data.base_mm
     gap = data.overhang_limit_mm
+    gap_y = gap if data.width_overhang_mm is None else data.width_overhang_mm
     deck = box(0, 0, length, width)
-    if min(length, width) + 2*gap <= 0 or not data.positions:
+    if min(length+2*gap, width+2*gap_y) <= 0 or not data.positions:
         raise ValueError("Нет места для укладки.")
     parts = {p.item: p for p in data.parts}
     poses = list(data.positions)
@@ -69,8 +70,8 @@ def installation(data, project):
             break
         else:
             raise ValueError(f"Нет места без нагрузки сверху для неполной пачки позиции {part.item+1}.")
-    report = validate(bodies, box(-gap, -gap, length+gap, width+gap), base,
-                      project.pallet.max_total_height_mm, project.optimization.minimum_support_percent)
+    report = validate(bodies, box(-gap, -gap_y, length+gap, width+gap_y), base,
+                      data.height_limit_mm or project.pallet.max_total_height_mm, project.optimization.minimum_support_percent)
     if report.errors:
         raise ValueError(report.message())
     return replace(data, positions=tuple(poses))

@@ -99,9 +99,12 @@ def pack(project, *, control, template=()):
         # Resolve equal scores independently of table order. Keep original IDs for display.
         ids = sorted(by_group[group], key=priority, reverse=True)
         local = {i: j for j, i in enumerate(ids)}
-        subset = replace(project, order=[project.order[i] for i in ids])
+        subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
         layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
-        result, rest = _pack_group(subset, control=control, template=layer)
+        try:
+            result, rest = _pack_group(subset, control=control, template=layer)
+        except ValueError as exc:
+            raise ValueError(f"Группа № {group}. {exc}") from exc
         # Multiple DXF positions can still improve support by changing orientation
         # even when every footprint reserves its full bounding rectangle.
         modes = {row.bundle.mode for row in subset.order}
@@ -144,11 +147,20 @@ def pack(project, *, control, template=()):
 
 def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
     p = project.pallet
-    working_size(p.length_mm, p.width_mm, p.max_overhang_mm)
+    working_size(p.length_mm, p.width_mm, p.max_overhang_mm, p.overhang_y)
+    if p.max_total_height_mm <= p.base_height_mm:
+        raise ValueError("Максимальная высота группы должна превышать высоту основания.")
     dimensions = [p.length_mm, p.width_mm, p.base_height_mm, p.max_total_height_mm]
     if not all(isfinite(d) and d >= 0 for d in dimensions):
         raise ValueError("Проверьте размеры паллеты и свес")
-    dimensions.append(p.max_overhang_mm)
+    dimensions.extend((p.max_overhang_mm, p.overhang_y))
+    if template:
+        from models.mixed_manual import MixedLayer
+        layer = MixedLayer(project, [])
+        layer.placements.extend(template)
+        report = layer.validate(repeat=True, checkpoint=control.checkpoint)
+        if report.errors:
+            raise ValueError(report.message())
     quantities = []
     for row in project.order:
         b = row.bundle
@@ -162,8 +174,8 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
     values = [Decimal(str(d)) for d in dimensions]
     coords = [Decimal(str(v)) for piece in template for v in (piece.x_mm, piece.y_mm)]
     scale = 10 ** max(0, -min(d.as_tuple().exponent for d in values + coords))
-    length, width, base, limit, margin, *sizes = [int(d * scale) for d in values]
-    root = (-margin, -margin, length + 2*margin, width + 2*margin)
+    length, width, base, limit, mx, my, *sizes = [int(d * scale) for d in values]
+    root = (-mx, -my, length + 2*mx, width + 2*my)
     choices = []
     for i in range(len(quantities)):
         a, b, h = sizes[3*i:3*i+3]
@@ -540,7 +552,7 @@ def repeat_current(project, pallets, number, template, *, control):
         control.checkpoint()
         if n != number:
             reserved.update(pos.item for pos in pallet)
-    subset = replace(project, order=[project.order[i] for i in ids])
+    subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
     available = [max(0, project.order[i].quantity-reserved[i]) for i in ids]
     layer = tuple(replace(piece, item=local[piece.item]) for piece in template)
     result, _ = _pack_group(subset, control=control, template=layer, available=available)

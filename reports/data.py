@@ -49,6 +49,8 @@ class PalletData:
     overhang_limit_mm: float
     parts: tuple[Part, ...]
     positions: tuple[Position, ...]
+    width_overhang_mm: float | None = None
+    height_limit_mm: float | None = None
 
     @property
     def boxes(self):
@@ -82,10 +84,10 @@ def _part(i, name, bundle, count, boxes, kit=0, *, profile=None, dimensions=None
                 bundle.dxf_candidate_index, kit, profile)
 
 
-def _pallet(project, number, parts, positions):
-    p = project.pallet
+def _pallet(project, number, parts, positions, *, mixed=False):
+    p = project.group_pallet(project.order[parts[0].item].group) if mixed else project.pallet
     return PalletData(project.name, number, (p.length_mm, p.width_mm, p.base_height_mm),
-                      p.max_overhang_mm, tuple(parts), tuple(positions))
+                      p.max_overhang_mm, tuple(parts), tuple(positions), p.width_overhang_mm, p.max_total_height_mm)
 
 
 def _angle(pos):
@@ -159,7 +161,7 @@ def mixed_pallets(project, pallets, *, selected=None):
             parts.append(part)
         positions = (Position(p.item, p.x, p.y, p.z, _angle(p), p.flipped,
                               project.order[p.item].bundle.bundle_height_mm) for p in pallet)
-        yield _pallet(project, number, parts, positions)
+        yield _pallet(project, number, parts, positions, mixed=True)
         if selected is not None:
             return
         previous.update(counts)

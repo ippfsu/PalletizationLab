@@ -192,18 +192,19 @@ class Balance:
                     changed = True
             rebuilt.extend(zip(coords, stacks))
 
-        def shift(moment, low, high):
+        def shift(moment, low, high, allowance):
             # A rigid translation must keep the entire footprint on the deck.
-            inset = max(0, -self.project.pallet.max_overhang_mm)
+            inset = max(0, -allowance)
             low, high = low-inset, high-inset
             if low+high < -1e-8:
                 return 0.
             return max(-low, min(high, -moment/volume))
 
-        dx, dy = shift(mx, left, right), shift(my, front, back)
+        deck = self.project.pallet
+        dx, dy = shift(mx, left, right, deck.max_overhang_mm), shift(my, front, back, deck.overhang_y)
         if changed:
             old_x, old_y = initial
-            old_dx, old_dy = shift(old_x, left, right), shift(old_y, front, back)
+            old_dx, old_dy = shift(old_x, left, right, deck.max_overhang_mm), shift(old_y, front, back, deck.overhang_y)
             previous = hypot(old_x/volume+old_dx, old_y/volume+old_dy)
             if hypot(mx/volume+dx, my/volume+dy) > previous+1e-7:
                 changed = False
@@ -254,6 +255,7 @@ class Balance:
                 break
             trial = replace(self.project, order=rows, auto_quantity=False,
                             pallet=replace(deck, max_overhang_mm=min(0, deck.max_overhang_mm),
+                                           width_overhang_mm=min(0, deck.overhang_y),
                                            max_total_height_mm=round(deck.base_height_mm+limit, 9)))
             loads, left = _pack_group(trial, control=self.control, template=())
             if len(loads) != 1 or any(left):

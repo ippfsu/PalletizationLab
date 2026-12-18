@@ -87,11 +87,12 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._load_default_dxf()
         page = self.pallet_page
-        for field in (page.pallet_length, page.pallet_width, page.max_height, page.base_height,
-                      page.max_overhang, page.support):
+        for field in (page.pallet_length, page.pallet_width, page.base_height, page.support):
             field.valueChanged.connect(self.mixed_page.reset_result)
             field.valueChanged.connect(self.mark_single_stale)
-        for field in (page.box_length, page.box_width, page.boxes_count, page.single_height):
+        page.split_overhang.toggled.connect(self.mark_single_stale)
+        for field in (page.box_length, page.box_width, page.boxes_count, page.single_height,
+                      page.max_height, page.max_overhang, page.width_overhang):
             field.valueChanged.connect(self.mark_single_stale)
         for signal in (page.layer_mode.currentIndexChanged, page.allow_loss.toggled, page.alternate.toggled):
             signal.connect(self.mark_single_stale)
@@ -572,6 +573,7 @@ class MainWindow(QMainWindow):
                 bundle_height_mm=bundle_height,
                 boxes_per_bundle=self.project.bundle.boxes_per_bundle,
                 max_overhang_mm=self.project.pallet.max_overhang_mm,
+                width_overhang_mm=self.project.pallet.width_overhang_mm,
                 objective=self.project.optimization.objective,
                 layer_mode=self.project.optimization.layer_mode,
                 allow_capacity_loss=self.project.optimization.allow_capacity_loss,
@@ -615,6 +617,10 @@ class MainWindow(QMainWindow):
         best = metrics
         if stop_reason:
             self.statusBar().showMessage(f"{stop_reason} Показана лучшая найденная схема.")
+        elif self.project.pallet.width_overhang_mm is not None:
+            p = self.project.pallet
+            self.statusBar().showMessage(f"Расчёт завершён. Свес (+) / отступ (−) по длине {p.max_overhang_mm:g} мм,"
+                                         f" по ширине {p.overhang_y:g} мм.")
         elif self.project.pallet.max_overhang_mm < 0:
             self.statusBar().showMessage(
                 f"Расчёт завершён. Отступ от каждого края не менее {-self.project.pallet.max_overhang_mm:g} мм."

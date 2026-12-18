@@ -213,7 +213,8 @@ def _measure(variant, geometry, limit, control):
     """Validate centred originals. Closed holes count only in the exclusion zone."""
     dx, dy = variant.display_offset()
     pallet = box(0, 0, variant.pallet_length_mm, variant.pallet_width_mm)
-    envelope = box(-limit, -limit, variant.pallet_length_mm+limit, variant.pallet_width_mm+limit)
+    mx, my = limit
+    envelope = box(-mx, -my, variant.pallet_length_mm+mx, variant.pallet_width_mm+my)
     profiles, zones, inside = {}, [], []
     for p in variant.placements:
         if control.cancelled:
@@ -252,7 +253,9 @@ def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options
         raise ValueError("Для расчёта нужен корректный замкнутый DXF-контур.")
     control = control or SearchControl()
     limit = options.get("max_overhang_mm", 0)
-    width, height = working_size(options["pallet_length_mm"], options["pallet_width_mm"], limit)
+    y_limit = options.get("width_overhang_mm")
+    limit = (limit, limit if y_limit is None else y_limit)
+    width, height = working_size(options["pallet_length_mm"], options["pallet_width_mm"], *limit)
     # Remove DXF origin noise on a working copy only.
     local = orient(geometry, 0)
     snapped = sh.transform(local, lambda xy: np.round(xy, 8))

@@ -277,10 +277,12 @@ def _valid_nonoverlap(items: list[RectPlacement], *, checkpoint=continue_search)
     return True
 
 
-def _within_overhang(items: list[RectPlacement], pl: float, pw: float, allowed: float) -> bool:
+def _within_overhang(items: list[RectPlacement], pl: float, pw: float, allowed: float, allowed_y=None) -> bool:
+    if allowed_y is None:
+        allowed_y = allowed
     eps = 1e-7
-    return all(p.x_mm >= -allowed - eps and p.y_mm >= -allowed - eps
-               and p.right <= pl + allowed + eps and p.top <= pw + allowed + eps
+    return all(p.x_mm >= -allowed - eps and p.y_mm >= -allowed_y - eps
+               and p.right <= pl + allowed + eps and p.top <= pw + allowed_y + eps
                for p in items)
 
 
@@ -375,7 +377,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                          base_height_mm: float, max_total_height_mm: float,
                          bundle_length_mm: float, bundle_width_mm: float,
                          bundle_height_mm: float, boxes_per_bundle: int,
-                         max_overhang_mm: float = 0.0,
+                         max_overhang_mm: float = 0.0, width_overhang_mm: float | None = None,
                          objective: Literal["max_density", "max_boxes"] = "max_boxes",
                          max_variants: int = 3, alternate_layers: bool = True,
                          minimum_support_percent: float = 95.0,
@@ -386,7 +388,8 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
             bundle_length_mm, bundle_width_mm, bundle_height_mm]
     if any(v <= 0 for v in vals) or base_height_mm < 0 or boxes_per_bundle < 1:
         raise ValueError("Все размеры должны быть положительными, высота основания — неотрицательной, количество коробок — не менее 1.")
-    work_length, work_width = working_size(pallet_length_mm, pallet_width_mm, max_overhang_mm)
+    overhang_y = max_overhang_mm if width_overhang_mm is None else width_overhang_mm
+    work_length, work_width = working_size(pallet_length_mm, pallet_width_mm, max_overhang_mm, overhang_y)
     if not 0 <= minimum_support_percent <= 100:
         raise ValueError("Минимальная опора должна находиться в диапазоне от 0 до 100 %." )
     if max_total_height_mm <= base_height_mm:
@@ -409,10 +412,10 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     pl, pw = pallet_length_mm, pallet_width_mm
     overhang = max_overhang_mm
     generators = [
-        (_maxrects, (pl, pw, bl, bw, overhang, overhang, strategy))
+        (_maxrects, (pl, pw, bl, bw, overhang, overhang_y, strategy))
         for strategy in range(3)
     ] + [
-        (_row_pattern, (pl, pw, sx, sy, overhang, overhang, stagger, rotated))
+        (_row_pattern, (pl, pw, sx, sy, overhang, overhang_y, stagger, rotated))
         for sx, sy, rotated in ((bl, bw, False), (bw, bl, True))
         for stagger in (False, True)
     ]
@@ -425,7 +428,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
             control.progress(completed * 65 // len(generators), "Поиск схем слоя")
             generate, args = generators[index]
             items = generate(*args, checkpoint=checkpoint)
-            if not items or not _within_overhang(items, pl, pw, overhang):
+            if not items or not _within_overhang(items, pl, pw, overhang, overhang_y):
                 continue
             signature = _layout_signature(items)
             previous = candidates.get(signature)
@@ -456,7 +459,7 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
                 )
                 if not alternating_used:
                     turned = _half_turn_layer(items)
-                    if _within_overhang(turned, pl, pw, overhang):
+                    if _within_overhang(turned, pl, pw, overhang, overhang_y):
                         turned_support = min(
                             _minimum_support_percent(turned, items, checkpoint=checkpoint),
                             _minimum_support_percent(items, turned, checkpoint=checkpoint),

@@ -24,15 +24,28 @@ class MixedLayer:
         p = project.pallet
         self.project = project
         self.pallet = box(0, 0, p.length_mm, p.width_mm)
-        m = p.max_overhang_mm
-        working_size(p.length_mm, p.width_mm, p.max_overhang_mm)
-        self.envelope = box(-m, -m, p.length_mm+m, p.width_mm+m)
+        self.active_item = 0
+        self.envelopes = {}
         self.z = p.base_height_mm
         self.groups = {self.z: []}
         self.shapes = {}
         for pos in positions:
             self.groups.setdefault(pos.z, []).append(Piece(pos.x, pos.y, pos.rotated, pos.item,
                                                           pos.half_turned, pos.flipped))
+
+    def deck(self):
+        item = next((level[0].item for level in self.groups.values() if level), self.active_item)
+        return self.project.group_pallet(self.project.order[item].group) if self.project.order else self.project.pallet
+
+    @property
+    def envelope(self):
+        p = self.deck()
+        x, y = p.max_overhang_mm, p.overhang_y
+        key = p.length_mm, p.width_mm, x, y
+        if key not in self.envelopes:
+            working_size(*key)
+            self.envelopes[key] = box(-x, -y, p.length_mm+x, p.width_mm+y)
+        return self.envelopes[key]
 
     @property
     def placements(self):
@@ -86,7 +99,7 @@ class MixedLayer:
                         yield self.profile(piece)
 
     def validate(self, repeat=False, checkpoint=lambda: None):
-        pallet = self.project.pallet
+        pallet = self.deck()
         base = pallet.base_height_mm
         levels = {self.z: self.placements} if repeat else self.groups
         bodies = []

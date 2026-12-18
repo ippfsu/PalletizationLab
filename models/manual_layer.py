@@ -54,8 +54,8 @@ class ManualLayer:
         self.groups = [list(level) for level in levels] if levels else [list(placements)]
         self.pallet = box(0, 0, pallet.length_mm, pallet.width_mm)
         limit = pallet.max_overhang_mm
-        working_size(pallet.length_mm, pallet.width_mm, pallet.max_overhang_mm)
-        self.envelope = box(-limit, -limit, pallet.length_mm + limit, pallet.width_mm + limit)
+        working_size(pallet.length_mm, pallet.width_mm, limit, pallet.overhang_y)
+        self.envelope = box(-limit, -pallet.overhang_y, pallet.length_mm + limit, pallet.width_mm + pallet.overhang_y)
 
     @property
     def placements(self):

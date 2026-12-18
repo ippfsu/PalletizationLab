@@ -53,7 +53,9 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
         z, _ = body.key
         if not boundary.covers(body.material):
             report.regions[body.key].append(("outside", body.material.difference(envelope)))
-            inset = envelope.bounds[0]
+            left, bottom, right, top = body.material.bounds
+            x, y, end_x, end_y = envelope.bounds
+            inset = x if left < x-1e-8 or right > end_x+1e-8 else y
             report.add(f"Нарушен отступ от края паллеты ({inset:g} мм)" if inset > 0
                        else "За рабочей областью — превышен свес", body.key)
         if z < base - 1e-8 or body.top > limit + 1e-8 or body.top <= z:

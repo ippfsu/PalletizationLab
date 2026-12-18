@@ -97,7 +97,7 @@ class _Search:
         self.project = project
         p = project.pallet
         self.width = p.length_mm + 2*p.max_overhang_mm
-        self.depth = p.width_mm + 2*p.max_overhang_mm
+        self.depth = p.width_mm + 2*p.overhang_y
         self.heights = [r.bundle.bundle_height_mm for r in project.order]
         self.capacity = [floor((p.max_total_height_mm-p.base_height_mm+1e-8)/h)
                          for h in self.heights]
@@ -817,7 +817,7 @@ def _dense_layers(search, index, incumbent):
     b = row.bundle
     geometry = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index].geometry
     if p.max_total_height_mm <= p.base_height_mm or (
-            (p.length_mm+2*p.max_overhang_mm)*(p.width_mm+2*p.max_overhang_mm)
+            (p.length_mm+2*p.max_overhang_mm)*(p.width_mm+2*p.overhang_y)
             / Polygon(geometry.exterior).area >= 25001):
         return
     ids = [i for i in range(len(project.order)) if i != index]
@@ -845,7 +845,7 @@ def _dense_layers(search, index, incumbent):
 
     variants = optimize_polygonal(
         geometry=geometry, control=control, mirror_enabled=b.mirror_enabled, pallet_length_mm=p.length_mm,
-        pallet_width_mm=p.width_mm, max_overhang_mm=p.max_overhang_mm,
+        pallet_width_mm=p.width_mm, max_overhang_mm=p.max_overhang_mm, width_overhang_mm=p.width_overhang_mm,
         base_height_mm=p.base_height_mm, max_total_height_mm=p.max_total_height_mm,
         bundle_height_mm=b.bundle_height_mm, boxes_per_bundle=b.boxes_per_bundle,
         objective=project.optimization.objective)

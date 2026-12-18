@@ -35,7 +35,10 @@ def read_defaults():
             if isinstance(value, dict):
                 for field, initial in value.items():
                     candidate = saved.get(key, {}).get(field, initial)
-                    if type(candidate) is type(initial) or (initial is None and isinstance(candidate, str)):
+                    if field == "width_overhang_mm" and type(candidate) in (float, int):
+                        value[field] = candidate
+                    elif type(candidate) is type(initial) or (initial is None and isinstance(candidate, str)
+                                                              and field == "dxf_source"):
                         value[field] = candidate
             elif type(saved.get(key)) is type(value):
                 data[key] = saved[key]
@@ -87,7 +90,21 @@ class DefaultsDialog(QDialog):
         self.width.valueChanged.connect(self.sync_preset)
         field("pallet.base_height_mm", "Высота основания")
         field("pallet.max_total_height_mm", "Макс. общая высота")
-        field("pallet.max_overhang_mm", "Свес (+) или отступ (−) с каждой стороны").setRange(-100000, 100000)
+        x = field("pallet.max_overhang_mm", "Свес по длине (+) или отступ (−)")
+        x.setRange(-100000, 100000)
+        y = field("pallet.width_overhang_mm", "Свес по ширине (+) или отступ (−)")
+        y.setRange(-100000, 100000)
+        self.separate = QCheckBox("Раздельно по длине и ширине")
+        form.addRow(self.separate)
+
+        def sync():
+            y.setEnabled(self.separate.isChecked())
+            if not self.separate.isChecked():
+                y.setValue(x.value())
+
+        self.separate.toggled.connect(sync)
+        x.valueChanged.connect(sync)
+        sync()
 
         form = tab("Пачка")
         mode = field("bundle.mode", "Геометрия", NoWheelComboBox())
@@ -192,10 +209,13 @@ class DefaultsDialog(QDialog):
                 QMessageBox.warning(self, "Ошибка DXF", str(exc))
 
     def populate(self, data):
+        self.separate.setChecked(data["pallet"].get("width_overhang_mm") is not None)
         self.set_dxf(data["bundle"]["dxf_source"], data["bundle"]["dxf_candidate_index"])
         for key, widget in self.fields.items():
             section, _, name = key.partition(".")
             value = data[section][name] if name else data[section]
+            if key == "pallet.width_overhang_mm" and value is None:
+                value = data["pallet"]["max_overhang_mm"]
             if isinstance(widget, QLineEdit):
                 widget.setText(value)
             elif isinstance(widget, QCheckBox):
@@ -221,6 +241,8 @@ class DefaultsDialog(QDialog):
                 data[section][name] = value
             else:
                 data[section] = value
+        if not self.separate.isChecked():
+            data["pallet"]["width_overhang_mm"] = None
         if data["pallet"]["max_total_height_mm"] <= data["pallet"]["base_height_mm"]:
             QMessageBox.warning(self, "Высота", "Общая высота должна превышать высоту основания.")
             return

@@ -31,10 +31,17 @@ def inputs(project, mixed=False):
     mode = settings.pop("layer_mode")
     loss = settings.pop("allow_capacity_loss")
     extra = () if (mode == "auto" and not loss) else (mode, loss)
+    pallet = asdict(project.pallet)
+    if pallet["width_overhang_mm"] is None:
+        del pallet["width_overhang_mm"]
     if mixed:
+        # Only the physical deck is shared with the single-product calculation.
+        deck = project.pallet
+        limits = {row.group: asdict(project.group_pallet(row.group).limits()) for row in project.order}
         order = [dict(asdict(row), name="", bundle=bundle_data(row.bundle)) for row in project.order]
-        return digest(asdict(project.pallet), settings["minimum_support_percent"], order, project.auto_quantity, *extra)
-    return digest(asdict(project.pallet), settings, bundle_data(project.bundle), *extra)
+        return digest((deck.length_mm, deck.width_mm, deck.base_height_mm), limits,
+                      settings["minimum_support_percent"], order, project.auto_quantity, *extra)
+    return digest(pallet, settings, bundle_data(project.bundle), *extra)
 
 
 def single_key(project):

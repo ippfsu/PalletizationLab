@@ -1,7 +1,7 @@
 """Serializable project data models for Palletization Lab."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 import uuid
 
@@ -15,6 +15,21 @@ class PalletSettings:
     base_height_mm: float = 144.0
     max_total_height_mm: float = 1800.0
     max_overhang_mm: float = 0.0
+    width_overhang_mm: float | None = None  # None links both axes
+
+    @property
+    def overhang_y(self):
+        return self.max_overhang_mm if self.width_overhang_mm is None else self.width_overhang_mm
+
+    def limits(self):
+        return GroupLimits(self.max_total_height_mm, self.max_overhang_mm, self.width_overhang_mm)
+
+
+@dataclass(frozen=True)
+class GroupLimits:
+    max_total_height_mm: float
+    max_overhang_mm: float
+    width_overhang_mm: float | None = None
 
 
 @dataclass
@@ -94,6 +109,12 @@ class Project:
     auto_quantity: bool = False
     box_quantity: int = 0  # zero means fill one truck
 
+    group_limits: dict[str, GroupLimits] = field(default_factory=dict)
+
+    def group_pallet(self, group):
+        limits = self.group_limits.get(str(group))
+        return replace(self.pallet, **asdict(limits)) if limits else self.pallet
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -127,6 +148,7 @@ class Project:
                              row.get("group", 1), row.get("box_quantity", 0))
                    for row in data.get("order", [])],
             box_quantity=int(data.get("box_quantity") or 0),
+            group_limits={str(k): GroupLimits(**v) for k, v in data.get("group_limits", {}).items()},
             auto_quantity=data.get("auto_quantity", False),
             manual_active=bool(manual) and data.get("manual_active") is True,
         )

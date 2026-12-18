@@ -106,7 +106,8 @@ def _rotate(project, layer, turns):
         for _ in range(turns):
             x, y, w, h = -y-h, x, h, w
         x, y = x+deck.length_mm/2, y+deck.width_mm/2
-        if max(-x, -y, x+w-deck.length_mm, y+h-deck.width_mm) > deck.max_overhang_mm+1e-8:
+        if (max(-x, x+w-deck.length_mm) > deck.max_overhang_mm+1e-8
+                or max(-y, y+h-deck.width_mm) > deck.overhang_y+1e-8):
             return None
         angle = (pos.rotated + 2*pos.half_turned + turns) % 4
         result.append(replace(pos, x=x, y=y, rotated=bool(angle%2), half_turned=angle >= 2))
@@ -189,7 +190,8 @@ def improve_order(project, pallets, rest, control):
     best, quality = evaluate(pallets)
     deck = project.pallet
     side = min(deck.length_mm, deck.width_mm)
-    if project.optimization.allow_capacity_loss and deck.length_mm != deck.width_mm:
+    if (project.optimization.allow_capacity_loss and deck.length_mm != deck.width_mm
+            and side + 2*min(deck.max_overhang_mm, deck.overhang_y) > 0):
         smaller = replace(deck, length_mm=side, width_mm=side)
         trial, left = _pack_group(replace(project, pallet=smaller), control=control, template=())
         if not control.stop_reason and trial and all(a <= b for a, b in zip(left, rest)):
