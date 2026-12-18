@@ -789,7 +789,7 @@ def test_mixed_table_compact_columns(app):
     source.max_overhang.setValue(100)
     source.add_to_mixed.click()
     table = mixed.table
-    assert table.horizontalHeader().length() < 1880
+    assert table.horizontalHeader().length() < 1880, [table.columnWidth(i) for i in range(17)]
     for col in (13, 14, 15):
         assert "мм" in table.horizontalHeaderItem(col).text()
         assert not table.cellWidget(1, col).suffix()

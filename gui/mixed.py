@@ -106,6 +106,9 @@ class MixedPage(QWidget):
         layout.addWidget(split)
         self.info.setWordWrap(True)
         self.table = QTableWidget(0, 17)
+        # Logical pixels follow Qt screen scaling without a second point-to-DPI conversion.
+        self.table.setStyleSheet("QWidget { font-family: 'Segoe UI'; font-size: 13px; }")
+        self.table.horizontalHeader().setMinimumSectionSize(42)
         self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ,\nпачек",
                                               "На\nпаллете", "Всего\nуложено", "Остаток",
                                               "Комплект\n№", "Пачек в\nкомплекте", "Группа",
