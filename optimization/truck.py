@@ -196,7 +196,9 @@ def optimize_order_truck(*, length_mm, width_mm, height_mm, loads, control, gap_
     else:
         # Try both small and large footprints first, keeping the best complete pass.
         try:
-            for reverse in (False, True):
+            best_score = (0, 0, 0)
+            for rows, reverse in ((False, False), (False, True), (True, False), (True, True)):
+                extent = boxes = 0
                 free = [(0, 0, length_mm, width_mm)]
                 plan = []
                 for entry in sorted(eligible, key=lambda e: e[1].length_mm*e[1].width_mm,
@@ -206,21 +208,29 @@ def optimize_order_truck(*, length_mm, width_mm, height_mm, loads, control, gap_
                         break
                     load = entry[1]
                     a, b = load.length_mm, load.width_mm
-                    options = ((min(w-dx, h-dy), max(w-dx, h-dy), y, x, dx, dy, rotated)
-                               for x, y, w, h in free
-                               for dx, dy, rotated in ((a, b, False), (b, a, True))
-                               if dx <= w + 1e-9 and dy <= h + 1e-9)
-                    choice = min(options, default=None)
-                    if choice is None:
+                    options = []
+                    for x, y, w, h in free:
+                        for dx, dy, rotated in ((a, b, False), (b, a, True)):
+                            if dx > w + 1e-9 or dy > h + 1e-9:
+                                continue
+                            # Prefer full transverse rows starting at the cab.
+                            if rows:
+                                key = (x, y, -_fit(h, dy) * dy, dx)
+                            else:
+                                key = (min(w-dx, h-dy), max(w-dx, h-dy), y, x)
+                            options.append((key, y, x, dx, dy, rotated))
+                    if not options:
                         continue
-                    _, _, y, x, dx, dy, rotated = choice
+                    _, y, x, dx, dy, rotated = min(options)
                     rect = RectPlacement(x, y, dx, dy, rotated)
                     plan.append((rect, entry))
-                    if len(plan) > len(best):
+                    extent = max(extent, rect.right)
+                    boxes += load.boxes
+                    score = (len(plan), boxes, -extent)
+                    if score > best_score:
+                        best_score = score
                         best = plan
                     free = _split_free(free, rect, control.checkpoint)
-                if len(best) == len(eligible):
-                    break
         except SearchStopped:
             if control.cancelled:
                 raise

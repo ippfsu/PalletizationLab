@@ -775,3 +775,22 @@ def test_production_sheet_sizes(app, paper, orientation, width, height):
         for index in range(len(doc.pages)):
             image = doc.image(index, dpi=100)
             assert (image.width(), image.height()) == (round(width*100/25.4), round(height*100/25.4))
+
+
+def test_mixed_table_compact_columns(app):
+    from geometry.dxf_importer import import_dxf
+
+    window = MainWindow()
+    source, mixed = window.pallet_page, window.mixed_page
+    source.add_to_mixed.click()
+    path = Path(__file__).parent / "fixtures" / "l_shape.dxf"
+    source.set_dxf_geometry(path, import_dxf(path).candidates[0])
+    source.bundle_mode.setCurrentIndex(source.bundle_mode.findData("polygonal_stack"))
+    source.max_overhang.setValue(100)
+    source.add_to_mixed.click()
+    table = mixed.table
+    assert table.horizontalHeader().length() < 1880
+    for col in (13, 14, 15):
+        assert "мм" in table.horizontalHeaderItem(col).text()
+        assert not table.cellWidget(1, col).suffix()
+    window.close()

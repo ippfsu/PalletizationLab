@@ -114,3 +114,21 @@ def test_gap_mixed_dimensions_and_rotation():
     assert result.area_mm2 == 2100 * 800 and result.boxes == 50
     for rect, number in zip(result.placements, result.numbers):
         assert rect.rotated == (number == 1)
+
+
+def test_mixed_truck_compares_full_plans_by_used_length():
+    from optimization.search_control import SearchControl
+    from optimization.truck import optimize_order_truck
+
+    loads = ([LoadedPallet(1200, 800, 1744, 1280)] * 6 +
+             [LoadedPallet(1200, 800, 544, 320)] +
+             [LoadedPallet(1351, 807.5, 1744, 320)] * 12 +
+             [LoadedPallet(1351, 807.5, 944, 160)])
+    result = optimize_order_truck(length_mm=13600, width_mm=2450, height_mm=2700,
+                                  loads=loads, control=SearchControl())
+    assert sorted(result.numbers) == list(range(1, 21))
+    assert result.boxes == 12000 and not result.remaining
+    assert max(r.right for r in result.placements) <= 9004
+    assert all(0 <= r.y_mm < r.top <= 2450 for r in result.placements)
+    for a, b in combinations(result.placements, 2):
+        assert a.right <= b.x_mm or b.right <= a.x_mm or a.top <= b.y_mm or b.top <= a.y_mm

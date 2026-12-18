@@ -106,11 +106,11 @@ class MixedPage(QWidget):
         layout.addWidget(split)
         self.info.setWordWrap(True)
         self.table = QTableWidget(0, 17)
-        self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ, пачек",
-                                              "На паллете", "Всего уложено", "Остаток",
-                                              "Комплект №", "Пачек в комплекте", "Группа №",
-                                              "Заказ, коробок", "Уложено коробок", "Геометрия",
-                                              "Макс. высота", "Свес Д", "Свес Ш", "Раздельно"])
+        self.table.setHorizontalHeaderLabels(["Название", "Источник", "Д × Ш × В, мм", "Заказ,\nпачек",
+                                              "На\nпаллете", "Всего\nуложено", "Остаток",
+                                              "Комплект\n№", "Пачек в\nкомплекте", "Группа",
+                                              "Заказ,\nкоробок", "Уложено\nкоробок", "Геометрия",
+                                              "Макс. высота,\nмм", "Свес Д,\nмм", "Свес Ш,\nмм", "По осям"])
         header = self.table.horizontalHeader()
         header.moveSection(7, 4)
         header.moveSection(8, 5)
@@ -216,6 +216,7 @@ class MixedPage(QWidget):
         else:
             cell.setBackground(QColor(mixed_color(i)))
             cell.setForeground(QColor("black"))
+        cell.setToolTip(str(text))
         self.table.setItem(i, j, cell)
 
     def refresh(self):
@@ -254,6 +255,7 @@ class MixedPage(QWidget):
                 self.table.setCellWidget(i, 9, group)
                 for col in (13, 14, 15):
                     field = number(1)
+                    field.setSuffix("")
                     if col != 13:
                         field.setMinimum(-100000)
                     field.setKeyboardTracking(False)
@@ -285,6 +287,17 @@ class MixedPage(QWidget):
             self.table.setColumnHidden(3, self.auto.isChecked())
             self.table.setColumnHidden(6, self.auto.isChecked())
             self.table.resizeColumnsToContents()
+            # Qt sizes spin boxes for their maximum value, even for one-digit groups.
+            metrics = self.table.fontMetrics()
+            header = self.table.horizontalHeader()
+            for col, sample in ((3, "000000"), (7, "000"), (8, "Макс"), (9, "000"),
+                                (13, "0000,00"), (14, "-000,00"), (15, "-000,00")):
+                if self.table.isColumnHidden(col):
+                    continue
+                width = metrics.horizontalAdvance(sample)
+                for i in range(self.table.rowCount()):
+                    width = max(width, metrics.horizontalAdvance(self.table.cellWidget(i, col).text()))
+                self.table.setColumnWidth(col, max(header.sectionSizeHint(col), width + 34))
         self.reset_result()
 
     def change_geometry(self, row, mode, index):
