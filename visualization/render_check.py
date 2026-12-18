@@ -104,6 +104,7 @@ def check_pallet_rendering(report):
 
 def check_production_documents():
     """Round-trip a synthetic production card in the packaged Qt runtime."""
+    from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QTextLayout, QImage
     from PySide6.QtPdf import QPdfDocument
 
@@ -135,9 +136,14 @@ def check_production_documents():
             raise RuntimeError("Ошибка проверки карты загрузки PNG.")
         path = stem.with_suffix(".pdf")
         save_pdf(path, [card])
+        # On Windows Qt may hold a filename open beyond QPdfDocument.close().
+        source = QBuffer()
+        source.setData(path.read_bytes())
+        source.open(QIODevice.ReadOnly)
         pdf = QPdfDocument()
         try:
-            if pdf.load(str(path)) != QPdfDocument.Error.None_ or pdf.pageCount() != len(card.pages):
+            pdf.load(source)
+            if pdf.status() != QPdfDocument.Status.Ready or pdf.pageCount() != len(card.pages):
                 raise RuntimeError("Ошибка открытия карты загрузки PDF.")
             image = pdf.render(0, pdf.pagePointSize(0).toSize())
             if image.isNull() or not any(image.pixelColor(x, y).green() < 150
