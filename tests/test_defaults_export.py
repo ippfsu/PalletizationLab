@@ -612,11 +612,12 @@ def test_export_layer_set_and_cancel(app, tmp_path):
     assert page.export_layers.isEnabled()
     tmp_path = tmp_path / "Экспорт"
     tmp_path.mkdir()
-    existing = tmp_path / "Паллета 1 — схемы слоёв"
+    existing = tmp_path / f"{window.project.name} - послойные схемы - паллета 1"
     existing.mkdir()
     folder = save_layers(window, tmp_path, QProgressDialog())
     files = sorted(folder.glob("*.png"))
-    assert folder != existing and not list(existing.iterdir())
+    assert folder.name == existing.name+" (2)" and not list(existing.iterdir())
+    assert all(p.name.startswith(existing.name+" - ") for p in files)
     assert [p.stem[-1] for p in files] == ["A", "B", "C"]
     assert all(QImage(str(path)).height() == 3508 for path in files)
     progress = Mock()

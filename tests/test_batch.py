@@ -23,6 +23,7 @@ def window(app, monkeypatch):
 
 
 def test_order_batch(window, tmp_path):
+    window.project.name = "Велес 400х300х200"
     page = window.pallet_page
     page.box_quantity.setValue(2753)
     window.calculate_pallet()
@@ -37,9 +38,13 @@ def test_order_batch(window, tmp_path):
     items = list(groups(window, options))
     assert [(d.number, d.boxes, copies) for d, _, copies in items] == [(1, 1280, 2), (3, 193, 1)]
     folder = save_batch(window, tmp_path, options, lambda _: True)
-    assert {p.stem for p in folder.iterdir()} == {"Паллеты 0001–0002", "Паллета 0003", "Загрузка автомобиля"}
+    assert folder.name == "Велес 400х300х200"
+    assert {p.stem for p in folder.iterdir()} == {
+        "Велес 400х300х200 - карта и послойные схемы - Паллеты 0001–0002",
+        "Велес 400х300х200 - карта и послойные схемы - Паллета 0003",
+        "Велес 400х300х200 - загрузка автомобиля"}
     pdf = QPdfDocument()
-    assert pdf.load(str(folder / "Паллета 0003.pdf")) == QPdfDocument.Error.None_
+    assert pdf.load(str(folder / "Велес 400х300х200 - карта и послойные схемы - Паллета 0003.pdf")) == QPdfDocument.Error.None_
     assert pdf.pageCount() == 3
     pdf.close()
     assert page.viewport.full_scene is scene and page.viewport.layer_selector.value() == 2
@@ -49,7 +54,8 @@ def test_order_batch(window, tmp_path):
     assert list(tmp_path.iterdir()) == [folder]
     assert previous == {p.name: p.read_bytes() for p in folder.iterdir()}
     other = save_batch(window, tmp_path, Options(False, pdf=False, png=True), lambda _: True)
-    assert other != folder and len(list(other.glob("*.png"))) == 2
+    assert other.name == "Велес 400х300х200 (2)"
+    assert len(list(other.glob("Велес 400х300х200 - карта укладки - *.png"))) == 2
 
 
 def test_mixed_ranges_and_short_bundle(window, tmp_path):

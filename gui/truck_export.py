@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
 from reports.data import truck_data
+from reports.names import export_name
 from visualization.box_order import order_scene
 from optimization.search_control import SearchControl, SearchStopped
 from visualization.pallet_scene import mixed_scene
@@ -34,7 +35,7 @@ def card_dialog(window):
 
     def save(window, parent, progress):
         doc = production_card(window)
-        return _save_set(parent, "Карта загрузки автомобиля", [("Кузов", doc)], progress)
+        return _save_set(parent, window.project.name, "Загрузка автомобиля", [(doc.title, doc)], progress)
 
     _sets_dialog(window, "Папка для карты загрузки автомобиля", save)
 
@@ -79,7 +80,7 @@ def export_dialog(window):
     dialog = QFileDialog(window, "Экспорт загрузки автомобиля", "", "Изображение PNG (*.png)")
     dialog.setAcceptMode(QFileDialog.AcceptSave)
     dialog.setDefaultSuffix("png")
-    dialog.selectFile("Загрузка автомобиля.png")
+    dialog.selectFile(export_name(window.project.name, "Загрузка автомобиля") + ".png")
     if not dialog.exec():
         return
     path = Path(dialog.selectedFiles()[0])

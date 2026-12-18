@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 from models.kits import incomplete, requirements
 from reports.data import single_pallet, mixed_pallets
 from reports.mixed import mixed_card
+from reports.names import export_name
 from reports.pallet import pallet_card
 from reports.layers import layer_documents
 from storage.results import inputs, single_key
@@ -96,7 +97,8 @@ def mixed_document(page, data, picture, level=1, copies=1):
 
 
 def export_dialog(window):
-    name, _ = QFileDialog.getSaveFileName(window, "Карта укладки", "Карта укладки.png",
+    default = export_name(window.project.name, "Карта укладки") + ".png"
+    name, _ = QFileDialog.getSaveFileName(window, "Карта укладки", default,
                                           "Изображение PNG (*.png)")
     if not name:
         return
@@ -116,11 +118,12 @@ def export_dialog(window):
 def save_layers(window, parent, progress):
     data, copies = selected_data(window)
     documents = layer_documents(data, copies=copies, warning=window.card_warning, sheet=window.sheet)
-    return _save_set(parent, f"Паллета {data.number} — схемы слоёв",
+    return _save_set(parent, data.project, f"Послойные схемы - паллета {data.number}",
                      [(f"Схема {group.code}", doc) for group, doc in documents], progress)
 
 
-def _save_set(parent, base, documents, progress):
+def _save_set(parent, order, title, documents, progress):
+    base = export_name(order, title)
     total = sum(len(doc.pages) for _, doc in documents)
     progress.setRange(0, total)
     progress.setValue(0)
@@ -140,7 +143,10 @@ def _save_set(parent, base, documents, progress):
                 progress.setLabelText(f"{label} · лист {number} из {total}")
                 if progress.wasCanceled():
                     return None
-                path = folder / f"{number:04d} — {label}.png"
+                page = title
+                if total > 1:
+                    page += f" - {number:04d}" + (f" - {label}" if label != title else "")
+                path = folder / (export_name(order, page) + ".png")
                 save_report(doc.image(index, numbering=(number, total)), path)
                 progress.setValue(number)
                 if progress.wasCanceled():
@@ -159,7 +165,7 @@ def steps_dialog(page):
     def save(window, parent, progress):
         data = selected_mixed_data(page)
         docs = step_documents(data, window.project, sheet=window.sheet)
-        return _save_set(parent, f"Паллета {data.number} — шаги укладки", docs, progress)
+        return _save_set(parent, data.project, f"Шаги укладки - паллета {data.number}", docs, progress)
 
     _sets_dialog(page.window, "Папка для шагов укладки", save)
 
@@ -184,11 +190,12 @@ def _sets_dialog(window, title, save):
 
 def mixed_dialog(page):
     window = page.window
-    title = f"Сборная паллета {page.shown}"
+    title = f"Карта сборной паллеты № {page.shown}"
     try:
         doc = selected_mixed_card(page)
         if len(doc.pages) == 1:
-            name, _ = QFileDialog.getSaveFileName(window, title, title+".png", "Изображение PNG (*.png)")
+            default = export_name(window.project.name, title) + ".png"
+            name, _ = QFileDialog.getSaveFileName(window, title, default, "Изображение PNG (*.png)")
             if not name:
                 return
             path = Path(name)
@@ -205,7 +212,7 @@ def mixed_dialog(page):
             progress.setWindowModality(Qt.WindowModal)
             progress.setAutoReset(False)
             try:
-                path = _save_set(Path(parent), title, [(title, doc)], progress)
+                path = _save_set(Path(parent), window.project.name, title, [(title, doc)], progress)
             finally:
                 progress.close()
                 progress.deleteLater()

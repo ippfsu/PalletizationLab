@@ -8,6 +8,7 @@ from gui.pallet_export import selected_card, selected_data, selected_mixed_card,
 from gui.truck_export import production_card
 from reports.layers import layer_documents
 from reports.pdf import save_pdf
+from reports.names import export_name
 from reports.steps import step_documents
 
 
@@ -66,7 +67,10 @@ def export_dialog(window, kind, title):
     dialog = QFileDialog(window, "Экспорт PDF", "", "Документ PDF (*.pdf)")
     dialog.setAcceptMode(QFileDialog.AcceptSave)
     dialog.setDefaultSuffix("pdf")
-    dialog.selectFile(title+".pdf")
+    document = "Загрузка автомобиля" if kind == "truck" else title
+    if kind in ("mixed", "mixed_set", "steps"):
+        document += f" № {window.mixed_page.shown}"
+    dialog.selectFile(export_name(window.project.name, document) + ".pdf")
     try:
         if not dialog.exec():
             return

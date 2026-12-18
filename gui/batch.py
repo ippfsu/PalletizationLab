@@ -14,6 +14,7 @@ from reports.data import mixed_pallets
 from reports.layers import layer_documents
 from reports.pallet import pallet_card
 from reports.pdf import save_pdf
+from reports.names import export_name, order_name
 from reports.steps import step_documents
 from reports.truck import truck_card
 from storage.results import inputs, single_key
@@ -99,25 +100,39 @@ def save_batch(window, parent, options, update):
         if not update(message):
             raise SearchStopped
 
-    def write(label, docs):
+    def write(label, docs, *, vehicle=False):
         docs = tuple(docs)
         total = sum(len(doc.pages) for doc in docs)
+        card = "Карта сборной паллеты" if options.mixed else "Карта укладки"
+        if vehicle:
+            title = label
+        elif options.details:
+            title = ("Карта и шаги укладки" if options.mixed else "Карта и послойные схемы") + " - " + label
+        else:
+            title = card + " - " + label
         if options.pdf:
             def progress(done, count):
                 check(f"{label} · PDF · {done} из {count}")
                 return True
-            save_pdf(folder / (label+".pdf"), docs, progress)
+            save_pdf(folder / (export_name(base, title) + ".pdf"), docs, progress)
         if options.png:
             number = 0
-            for doc in docs:
+            for position, doc in enumerate(docs):
                 for index in range(len(doc.pages)):
                     number += 1
                     check(f"{label} · PNG · {number} из {total}")
+                    page = title
+                    if total > 1:
+                        if options.details and not vehicle:
+                            part = doc.title.split("/")[0].strip() if position else card
+                            page = f"{label} - {number:04d} - {part}"
+                        else:
+                            page += f" - {number:04d}"
                     save_report(doc.image(index, numbering=(number, total)),
-                                folder / f"{label} — {number:04d}.png")
+                                folder / (export_name(base, page) + ".png"))
 
-    base = "Сборный груз" if options.mixed else "Паллетизация"
-    label = base
+    base = order_name(window.project.name)
+    label = None
     with TemporaryDirectory(dir=parent) as tmp:
         folder = Path(tmp) / "reports"
         folder.mkdir()
@@ -129,7 +144,7 @@ def save_batch(window, parent, options, update):
                 check(label)
                 picture = render_pallet(plotter, scene)
                 write(label, packet(window, options, data, picture, copies))
-            if label == base:
+            if label is None:
                 raise ValueError("Нет рассчитанных паллет.")
             if options.truck:
                 label = "Загрузка автомобиля"
@@ -137,10 +152,10 @@ def save_batch(window, parent, options, update):
                 snapshot = selected_truck(window)
                 snapshot = replace(snapshot, project=options.caption(snapshot.project))
                 write(label, [truck_card(snapshot, order=truck.box_order, order_loads=truck.order_loads,
-                                         mixed=options.mixed, sheet=window.sheet)])
+                                         mixed=options.mixed, sheet=window.sheet)], vehicle=True)
             check("Завершение экспорта")
         except ValueError as exc:
-            raise ValueError(f"{label}. {exc}") from exc
+            raise ValueError(f"{label or base}. {exc}") from exc
         finally:
             plotter.close()
         target = parent / base

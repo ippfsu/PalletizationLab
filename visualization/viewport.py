@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from reports.names import export_name
 from visualization.pallet_scene import PalletScene
 from visualization.view_controls import export_pallet_png, rotate_camera
 
@@ -117,7 +118,11 @@ class Viewport(QFrame):
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
         dialog.setDefaultSuffix("png")
-        dialog.selectFile("Укладка.png")
+        window = self.window()
+        project = getattr(window, "project", None)
+        mixed = getattr(window, "mixed_page", None)
+        title = f"3D-вид сборной паллеты № {mixed.shown}" if mixed and mixed.view is self else "3D-вид паллеты"
+        dialog.selectFile(export_name(project.name if project else "Заказ", title) + ".png")
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         filename = Path(dialog.selectedFiles()[0])
