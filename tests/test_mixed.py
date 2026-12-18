@@ -1,5 +1,5 @@
 from models.project import BundleSettings, OrderItem, PalletSettings, Project
-from optimization.mixed import pack
+from optimization.mixed import footprint_area, pack
 from optimization.search_control import SearchControl
 from storage.project_manager import load_project, save_project
 from tests.test_dxf_importer import save_dxf
@@ -113,7 +113,17 @@ def test_alternate_cut_saves_a_pallet():
                       order=[item(400, 200, 100, 1), item(500, 100, 100, 2)])
     pallets, rest = pack(project, control=SearchControl())
     assert len(pallets) == 1 and rest == [0, 0]
-    assert sum(p.rotated for p in pallets[0]) == 2
+    assert sum(p.rotated for p in pallets[0]) == 3
+    assert footprint_area(project, pallets, SearchControl()) == 400 * 500
+
+
+def test_single_item_group_prefers_tighter_layout():
+    for auto in (False, True):
+        project = Project(pallet=PalletSettings(1200, 800, 144, 344), auto_quantity=auto,
+                          order=[item(250, 150, 200, 24)])
+        pallets, _ = pack(project, control=SearchControl())
+        assert list(map(len, pallets)) == [24]
+        assert footprint_area(project, pallets, SearchControl()) == 1200 * 750
 
 
 def test_manual_mixed_dxf_hole_and_height(tmp_path):

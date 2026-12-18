@@ -183,3 +183,10 @@ def test_eight_interlocking_pieces(tmp_path, blocks):
         match = min(expected, key=actual.hausdorff_distance)
         assert actual.hausdorff_distance(match) < 1e-7
         expected.remove(match)
+
+
+def test_compact_four_when_rectangular_grid_fits():
+    shape = Polygon([(0, 0), (60, 0), (60, 78), (30, 78), (30, 20), (0, 20)])
+    best, baseline = solve(shape, 120, 156)
+    assert best.total_bundles == baseline.total_bundles == 4
+    assert best.footprint_area == 120 * 98 < baseline.footprint_area

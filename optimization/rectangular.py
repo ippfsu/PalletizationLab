@@ -112,13 +112,22 @@ class RectPackingVariant:
             raise ValueError("Некорректное расписание слоёв.")
         return variant
 
-    def display_offset(self) -> tuple[float, float]:
+    def envelope(self):
         layers = self.layer_placements or [self.placements]
         distinct = {id(layer): layer for layer in layers}.values()
         min_x = min(p.x_mm for layer in distinct for p in layer)
         min_y = min(p.y_mm for layer in distinct for p in layer)
         max_x = max(p.right for layer in distinct for p in layer)
         max_y = max(p.top for layer in distinct for p in layer)
+        return min_x, min_y, max_x, max_y
+
+    @property
+    def footprint_area(self):
+        x, y, right, back = self.envelope()
+        return round((right-x)*(back-y), 6)
+
+    def display_offset(self) -> tuple[float, float]:
+        min_x, min_y, max_x, max_y = self.envelope()
         return ((self.pallet_length_mm - min_x - max_x) / 2,
                 (self.pallet_width_mm - min_y - max_y) / 2)
 
@@ -477,10 +486,10 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     pallet_area = pallet_length_mm * pallet_width_mm
     if objective == "max_density":
         variants.sort(key=lambda v: (-(v.fill_percent - 150.0 * v.overhang_area_mm2 / pallet_area),
-                                     -v.total_bundles, v.max_overhang_mm, v.complexity))
+                                     -v.total_bundles, v.footprint_area, v.max_overhang_mm, v.complexity))
     else:
         variants.sort(key=lambda v: (-(v.total_bundles - 1.5 * v.overhang_area_mm2 * v.layers / bundle_area),
-                                     -v.total_boxes, -v.fill_percent, v.max_overhang_mm, v.complexity))
+                                     -v.total_boxes, -v.fill_percent, v.footprint_area, v.max_overhang_mm, v.complexity))
     if rank_bonds:
         from optimization.bonding import rank_layers
         variants = rank_layers(variants, material, minimum_support_percent, allow_capacity_loss, control)

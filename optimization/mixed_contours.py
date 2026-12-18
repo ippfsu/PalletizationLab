@@ -8,7 +8,7 @@ from shapely import Polygon, affinity, box, union_all
 from geometry.dxf_importer import import_dxf
 from geometry.orientation import orient
 from models.kits import requirements
-from optimization.mixed import Placement, _pack_group
+from optimization.mixed import Placement, _pack_group, footprint_area
 from optimization.polygonal import optimize_polygonal
 from optimization.search_control import SearchStopped
 
@@ -268,9 +268,11 @@ class _Search:
 
     def score(self, pallets, rest):
         if self.project.auto_quantity:
-            return (round(sum(self.volumes[p.item] for layer in pallets for p in layer), 5),)
-        heights = [max(p.z+self.heights[p.item] for p in layer) for layer in pallets]
-        return -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
+            primary = (round(sum(self.volumes[p.item] for layer in pallets for p in layer), 5),)
+        else:
+            heights = [max(p.z+self.heights[p.item] for p in layer) for layer in pallets]
+            primary = -sum(rest), -len(pallets), -max(heights, default=0), -sum(heights)
+        return (*primary, -footprint_area(self.project, pallets, self.control))
 
 
 def _pair_grid(search, first=0, second=1):
@@ -694,28 +696,6 @@ def _opposed_pairs(search, repeat=False):
         return _repeat_grid(search, best[1], ((), ()), partners=best[2])
 
 
-def _footprint_score(search, pallets):
-    """Prefer less overhang, then a smaller envelope when order scores tie."""
-    p = search.project.pallet
-    largest, area = 0., 0.
-    for pallet in pallets:
-        x = y = float("inf")
-        right = back = -float("inf")
-        for n, pos in enumerate(pallet):
-            if n % 256 == 0:
-                search.control.checkpoint()
-            b = search.project.order[pos.item].bundle
-            a, c = b.box_length_mm, b.box_width_mm
-            if pos.rotated:
-                a, c = c, a
-            x, y = min(x, pos.x), min(y, pos.y)
-            right, back = max(right, pos.x+a), max(back, pos.y+c)
-        width, depth = right-x, back-y
-        largest = max(largest, width-p.length_mm, depth-p.width_mm)
-        area += width*depth
-    return round(largest, 7), round(area, 6)
-
-
 def _can_pair(search):
     project = search.project
     if len(project.order) != 2 or min(search.capacity) < 1:
@@ -759,10 +739,8 @@ def _paired_layers(search):
         candidate = _repeat_grid(search, grid, extra)
         if search.score(*candidate) > search.score(*best):
             best = candidate
-    if diagonal and search.score(*diagonal) >= search.score(*best):
-        if (search.score(*diagonal) > search.score(*best) or
-                _footprint_score(search, diagonal[0]) < _footprint_score(search, best[0])):
-            return diagonal
+    if diagonal and search.score(*diagonal) > search.score(*best):
+        return diagonal
     return best
 
 
@@ -934,9 +912,7 @@ def compare_contours(project, pallets, rest, control):
             if _minimum_height_reached(search, pallets, rest):
                 return pallets, rest
         paired = _paired_layers(search)
-        if paired and (search.score(*paired) > best or
-                       (search.score(*paired) == best and
-                        _footprint_score(search, paired[0]) < _footprint_score(search, pallets))):
+        if paired and search.score(*paired) > best:
             pallets, rest = paired
             best = search.score(*paired)
             baseline = False
@@ -944,8 +920,7 @@ def compare_contours(project, pallets, rest, control):
                 return pallets, rest
         for candidate in _extra_pairs(search):
             score = search.score(*candidate)
-            if score > best or (score == best and
-                                _footprint_score(search, candidate[0]) < _footprint_score(search, pallets)):
+            if score > best:
                 pallets, rest = candidate
                 best, baseline = score, False
                 if _minimum_height_reached(search, pallets, rest):
@@ -971,7 +946,7 @@ def compare_contours(project, pallets, rest, control):
                     for reverse in (False, True):
                         candidate = search.run(seed, reverse, fill)
                         score = search.score(*candidate)
-                        if score == best and baseline:
+                        if score[:-1] == best[:-1] and baseline:
                             from optimization.mixed_support import MaterialSupport
                             audit = MaterialSupport(project, control)
                             minimum = project.optimization.minimum_support_percent
@@ -980,7 +955,8 @@ def compare_contours(project, pallets, rest, control):
                             baseline = False
                             if below:
                                 pallets, rest = candidate
-                        elif score > best:
+                                best = score
+                        if score > best:
                             baseline = False
                             best = score
                             pallets, rest = candidate

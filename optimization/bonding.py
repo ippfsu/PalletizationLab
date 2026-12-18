@@ -81,7 +81,7 @@ def rank_layers(variants, geometry, threshold, loss, control):
         if control.cancelled:
             raise
         return variants
-    return sorted(variants, key=lambda v: scores.get(id(v), 0.), reverse=True)
+    return sorted(variants, key=lambda v: (-scores.get(id(v), 0.), -v.total_bundles, v.footprint_area))
 
 
 def vertical(project, pallet):

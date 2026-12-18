@@ -145,6 +145,26 @@ def pack(project, *, control, template=()):
     return pallets, remaining
 
 
+def footprint_area(project, pallets, control):
+    """Sum XY bounding areas across pallets, including every layer."""
+    area = 0.
+    for pallet in pallets:
+        x = y = float("inf")
+        right = back = -float("inf")
+        for n, pos in enumerate(pallet):
+            if n % 256 == 0:
+                control.checkpoint()
+            b = project.order[pos.item].bundle
+            a, c = b.box_length_mm, b.box_width_mm
+            if pos.rotated:
+                a, c = c, a
+            x, y = min(x, pos.x), min(y, pos.y)
+            right, back = max(right, pos.x+a), max(back, pos.y+c)
+        if pallet:
+            area += (right-x)*(back-y)
+    return round(area, 6)
+
+
 def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
     p = project.pallet
     working_size(p.length_mm, p.width_mm, p.max_overhang_mm, p.overhang_y)
@@ -194,24 +214,33 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
     auto = project.auto_quantity
     total = sum(quantities)
     capacity = root[2] * root[3] * (limit-base)
-    best = None
+    best = best_score = best_decks = best_area = None
     strategies = ("volume", "grid", "height", "original")
+    if len(quantities) == 1 and len(choices) == 2:
+        strategies += ("straight", "turned")
     for number, strategy in enumerate(strategies):
+        options = choices
+        if strategy in ("straight", "turned"):
+            options = [c for c in choices if c[4] == (strategy == "turned")]
         remaining = quantities.copy()
         pallets = []
         left = total
         volume = 0
+        deck_areas = []
         try:
             while left:
                 current = []
-                placements = _fill(root, base, limit, choices, remaining, auto, strategy, control,
+                placements = _fill(root, base, limit, options, remaining, auto, strategy, control,
                                    deck_only=deck_only, columns=project.optimization.layer_mode == "vertical")
                 for x, y, z, choice in placements:
                     i, a, b, h, rotated = choice
                     if not current:
                         pallets.append(current)
+                        deck_areas.append(0)
                     current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
                     volume += a*b*h
+                    if z == base:
+                        deck_areas[-1] += a*b
                     if not auto:
                         remaining[i] -= 1
                         left -= 1
@@ -223,21 +252,24 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
                         break
                 if auto or not current:
                     break
+            score = (volume,) if auto else (-left, -len(pallets))
+            # Compare like loads only. A narrow tower or a redistributed tail
+            # must not displace a full pallet just because its outline is smaller.
+            if best is not None and (score < best_score or (score == best_score and deck_areas != best_decks)):
+                continue
+            area = footprint_area(project, pallets, control)
         except SearchStopped:
             if control.cancelled:
                 raise
-            return best[1] if best else (pallets, remaining)
+            return best or (pallets, remaining)
 
-        score = (volume,) if auto else (-left, -len(pallets))
-        if best is None or score > best[0]:
-            best = score, (pallets, remaining)
-        # A complete pass leaves only items that cannot fit an empty pallet.
-        # Stop once the volume bound rules out any better packing.
-        if not pallets or (auto and volume == capacity):
+        if best is None or score > best_score or area < best_area:
+            best = pallets, remaining
+            best_score, best_decks, best_area = score, deck_areas, area
+        # Minimum pallet count alone does not imply minimum footprint.
+        if (not pallets and number == 0) or (pallets and volume == len(pallets)*capacity):
             break
-        if not auto and volume > (len(pallets)-1)*capacity:
-            break
-    return best[1]
+    return best
 
 
 def _center_kit_load(project, items, control):
@@ -319,7 +351,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
 
     def trial(reserved, extras=()):
         best = None
-        best_volume = -1
+        best_score = None
         strategies = ("volume", "grid", "height", "original", "area")
         if extras and not template and any(reserved):
             strategies += ("bridge", "bridge_grid", "bridge_y", "bridge_grid_y")
@@ -344,12 +376,14 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 pending[i] -= 1
                 needed[i] = max(0, needed[i]-1)
             if not any(needed):
-                if not extras:
+                if not extras and (template or not any(reserved)):
                     return current
                 volume = sum(volumes[pos.item] for pos in current)
-                if volume > best_volume:
-                    best, best_volume = current, volume
-                if volume >= capacity or not any(pending):
+                deck_area = sum(sizes[3*p.item]*sizes[3*p.item+1] for p in current if p.z == base/scale)
+                score = volume, deck_area, -footprint_area(project, [current], control)
+                if best_score is None or score > best_score:
+                    best, best_score = current, score
+                if volume >= capacity:
                     break
         return best
 

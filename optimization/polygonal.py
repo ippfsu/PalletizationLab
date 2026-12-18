@@ -110,7 +110,7 @@ def _interlocked_rows(zone, blocks, width, height, target, control):
                 control.checkpoint()
                 copies = 1 + floor((span-length) / pitch)
                 count = 2 * copies * rows
-                if count <= target:
+                if count < target:
                     break
                 dx, dy = (0, pitch) if axis else (pitch, 0)
                 if not outline.relate_pattern(affinity.translate(outline, dx, dy), "F********"):
@@ -142,7 +142,7 @@ def _layouts(zone, poses, width, height, target, control):
                              replace(q, x_mm=max(0, x), y_mm=max(0, y))))
         pairs = {(u, v): k for (u, v), k in pairs.items() if u < w or v < h}
         pairs[w, h] = block
-        if count > target:
+        if count > target or count == target > 2:
             yield "По контуру", _grid(block, width, height, control)
             target = count
     yield from _interlocked_rows(zone, pairs.values(), width, height, target, control)
@@ -282,7 +282,7 @@ def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options
             poses = [(s, p) for s, p in _poses(zone, mirror_enabled) if p.length_mm <= width and p.width_mm <= height]
             target = best.bundles_per_layer if best else 0
             for name, items in _layouts(zone, poses, width, height, target, control):
-                tighter = (best and len(items) == best.bundles_per_layer == 2 and
+                tighter = (best and len(items) == best.bundles_per_layer and
                            _footprint(items) < _footprint((compact or best).placements) - 1e-7)
                 if not items or len(items) > upper or (best and len(items) <= best.bundles_per_layer and not tighter):
                     continue
@@ -295,9 +295,7 @@ def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options
                         continue
                     if best and best is not baseline and best.name != name:
                         previous = best
-                    best = candidate
-                    if len(items) == upper and upper > 2:
-                        break
+                    best, compact = candidate, None
             if best and best.bundles_per_layer < upper and poses:
                 control.progress(95, "Проверка свободных участков")
                 items = _fill(best.placements, poses, zone, width, height, upper, control)
@@ -306,13 +304,13 @@ def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options
                                          geometry, limit, control)
                     if candidate:
                         previous = best if best is not baseline else None
-                        best = candidate
+                        best, compact = candidate, None
     except SearchStopped:
         if control.cancelled:
             raise
     if best is None:
         return []
-    if compact and best.bundles_per_layer == 2:
+    if compact:
         best = compact
     results = [best]
     if previous:
