@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from shapely import box
 
-from gui.manual_layer_dialog import ManualLayerDialog
+from gui.manual_layer_dialog import ManualLayerDialog, ToolRow
 from gui.mixed_manual import MixedDialog
 from gui.styles import APP_STYLE
 from models.manual_layer import ManualPlacement
@@ -87,6 +87,13 @@ def check_editors():
         assert dialog.editor_scroll.horizontalScrollBar().maximum() == 0, (
             type(dialog).__name__, dialog.editor_scroll.viewport().width(),
             [layout.itemAt(i).minimumSize().width() for i in range(layout.count())])
+        for i in range(layout.count()):
+            row_layout = layout.itemAt(i)
+            if isinstance(row_layout, ToolRow):
+                rect = row_layout.geometry()
+                assert rect.contains(row_layout.first.geometry())
+                assert rect.contains(row_layout.second.geometry())
+                assert not row_layout.first.geometry().intersects(row_layout.second.geometry())
         assert dialog.devicePixelRatioF() == pytest.approx(float(os.environ["QT_SCALE_FACTOR"]))
         for field in (dialog.x_field, dialog.y_field, dialog.step):
             value = field.value()

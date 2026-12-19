@@ -20,6 +20,19 @@ from visualization.outline import outline_path
 from visualization.strap import STRAP_COLOR, strap_span, straps_visible
 
 
+class ToolRow(QFormLayout):
+    """Keep related controls together when a row needs a second line."""
+
+    def __init__(self):
+        super().__init__()
+        self.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.first = QHBoxLayout()
+        self.second = QHBoxLayout()
+        self.setLayout(0, QFormLayout.ItemRole.LabelRole, self.first)
+        self.setLayout(0, QFormLayout.ItemRole.FieldRole, self.second)
+
+
 class InfoLabel(QLabel):
     """Keep the viewport size independent of text length."""
 
@@ -61,10 +74,12 @@ class LayerView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setToolTip("Колесо — масштаб, зажатое колесо — панорама, Home — вся схема")
         self.setMinimumSize(500, 240)
-        # The scene size hint includes the extra panning area. Only reserve the minimum.
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def sizeHint(self):
+        # Exclude the extra panning area when measuring the scrollable editor.
+        return self.minimumSize()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -206,7 +221,7 @@ class ManualLayerDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         self.editor_scroll.setWidget(body)
         outer.addWidget(self.editor_scroll, 1)
-        buttons = QHBoxLayout()
+        buttons = ToolRow()
         layout.addLayout(buttons)
         add_button = QPushButton("Добавить")
         self.undo_button = QPushButton("↶")
@@ -221,26 +236,26 @@ class ManualLayerDialog(QDialog):
         self.reverse_button.setToolTip("Повернуть по часовой стрелке (Shift+R)")
         self.duplicate_button = QPushButton("Дублировать")
         self.remove_button = QPushButton("Удалить")
-        for button, action in (
-            (self.undo_button, lambda: self.history(self.undo_stack, self.redo_stack)),
-            (self.redo_button, lambda: self.history(self.redo_stack, self.undo_stack)),
-            (add_button, lambda: self.start_placement(False)),
-            (self.rotate_button, lambda: self.rotate()),
-            (self.reverse_button, lambda: self.rotate(-1)),
-            (self.flip_button, self.flip),
-            (self.duplicate_button, self.duplicate),
-            (self.remove_button, self.remove),
+        for group, button, action in (
+            (buttons.first, self.undo_button, lambda: self.history(self.undo_stack, self.redo_stack)),
+            (buttons.first, self.redo_button, lambda: self.history(self.redo_stack, self.undo_stack)),
+            (buttons.first, add_button, lambda: self.start_placement(False)),
+            (buttons.first, self.rotate_button, lambda: self.rotate()),
+            (buttons.first, self.reverse_button, lambda: self.rotate(-1)),
+            (buttons.second, self.flip_button, self.flip),
+            (buttons.second, self.duplicate_button, self.duplicate),
+            (buttons.second, self.remove_button, self.remove),
         ):
             button.clicked.connect(action)
-            buttons.addWidget(button)
+            group.addWidget(button)
         self.view = LayerView(self)
         self.zoom_label = QLabel("100%")
         self.zoom_label.setFixedWidth(self.zoom_label.fontMetrics().horizontalAdvance("6400%") + 6)
-        buttons.addWidget(self.zoom_label)
+        buttons.second.addWidget(self.zoom_label)
         fit = QPushButton("Вся схема")
         fit.setToolTip("Показать всю схему (Home)")
         fit.clicked.connect(self.show_full_view)
-        buttons.addWidget(fit)
+        buttons.second.addWidget(fit)
         QShortcut(Qt.Key.Key_Home, self, activated=self.show_full_view)
         for keys, button in (
             (("R", "К"), self.rotate_button), (("Shift+R", "Shift+К"), self.reverse_button),
@@ -251,11 +266,11 @@ class ManualLayerDialog(QDialog):
             for key in keys:
                 QShortcut(key, self, activated=button.click)
         layout.addWidget(self.view, 1)
-        coordinates = QHBoxLayout()
+        coordinates = ToolRow()
         layout.addLayout(coordinates)
         self.relative = QCheckBox("Смещение")
         self.relative.toggled.connect(self.show_coordinates)
-        coordinates.addWidget(self.relative)
+        coordinates.first.addWidget(self.relative)
         self.x_field, self.y_field, self.step = NoWheelDoubleSpinBox(), NoWheelDoubleSpinBox(), NoWheelDoubleSpinBox()
         for label, field in (("X", self.x_field), ("Y", self.y_field), ("Шаг", self.step)):
             field.setDecimals(4)
@@ -263,8 +278,9 @@ class ManualLayerDialog(QDialog):
             field.setSuffix(" мм")
             # A platform spin box hint can include space for extra digits and separators.
             field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            coordinates.addWidget(QLabel(label))
-            coordinates.addWidget(field, 1)
+            group = coordinates.second if field is self.step else coordinates.first
+            group.addWidget(QLabel(label))
+            group.addWidget(field, 1)
             field.ensurePolished()
             widest = field.textFromValue(-field.maximum()) + field.suffix()
             field.setMinimumWidth(field.fontMetrics().horizontalAdvance(widest) + 48)
@@ -273,30 +289,30 @@ class ManualLayerDialog(QDialog):
         self.move_button = QPushButton("Переместить")
         self.move_button.clicked.connect(self.move_to_fields)
         self.relative.setToolTip("Смещение от текущего положения вместо абсолютных координат угла выделения")
-        coordinates.addWidget(self.move_button)
-        contact = QHBoxLayout()
+        coordinates.second.addWidget(self.move_button)
+        contact = ToolRow()
         layout.addLayout(contact)
         self.snapping = QCheckBox("Привязка")
         self.snapping.setChecked(True)
         self.snapping.setToolTip("Удерживайте Alt для свободного перемещения")
-        contact.addWidget(self.snapping)
-        contact.addWidget(QLabel("До касания"))
+        contact.first.addWidget(self.snapping)
+        contact.first.addWidget(QLabel("До касания"))
         self.contact_buttons = []
         for arrow, dx, dy in (("←", -1, 0), ("→", 1, 0), ("↑", 0, 1), ("↓", 0, -1)):
             button = QPushButton(arrow)
             button.clicked.connect(lambda checked=False, x=dx, y=dy: self.to_contact(x, y))
             self.contact_buttons.append(button)
-            contact.addWidget(button)
+            contact.first.addWidget(button)
         self.above = QCheckBox("Уровень выше")
         self.above.toggled.connect(self.redraw)
-        contact.addWidget(self.above)
+        contact.second.addWidget(self.above)
         self.locate = QPushButton("К ошибке")
         self.locate.clicked.connect(self.locate_error)
-        contact.addWidget(self.locate)
-        contact.addStretch()
+        contact.second.addWidget(self.locate)
+        contact.second.addStretch()
         self.block_button = QPushButton("Повторить блок…")
         self.block_button.clicked.connect(self.repeat_dialog)
-        contact.addWidget(self.block_button)
+        contact.second.addWidget(self.block_button)
         for key in ("Ctrl+A", "Ctrl+Ф"):
             QShortcut(key, self, activated=self.select_all)
         self.details = InfoLabel()
@@ -329,7 +345,7 @@ class ManualLayerDialog(QDialog):
         self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
 
     def single_levels(self, layout):
-        bar = QHBoxLayout()
+        bar = ToolRow()
         layout.insertLayout(0, bar)
         self.split_button = QPushButton("Редактировать уровни отдельно")
         self.split_button.clicked.connect(self.split_levels)
@@ -343,8 +359,10 @@ class ManualLayerDialog(QDialog):
         self.copy_above = QPushButton("Копировать выше")
         self.copy_above.setToolTip("Копировать выделение или весь слой на следующий уровень")
         self.copy_above.clicked.connect(self.copy_up)
-        for widget in (self.split_button, self.single_level, self.copy_above, self.repeat_single):
-            bar.addWidget(widget)
+        bar.first.addWidget(self.split_button)
+        bar.first.addWidget(self.single_level)
+        bar.second.addWidget(self.copy_above)
+        bar.second.addWidget(self.repeat_single)
 
     def use_single_template(self):
         self.remember(all_levels=True)

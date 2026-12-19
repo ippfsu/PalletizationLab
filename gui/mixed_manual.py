@@ -4,10 +4,10 @@ from collections import Counter
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QBrush, QColor, QPen
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QInputDialog
+from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton, QInputDialog
 
 from geometry.manual_validation import collision_zone
-from gui.manual_layer_dialog import InfoLabel, ManualLayerDialog, outline_path
+from gui.manual_layer_dialog import InfoLabel, ManualLayerDialog, ToolRow, outline_path
 from gui.workspace import NoWheelComboBox
 from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, Piece, excess
@@ -26,10 +26,11 @@ class MixedDialog(ManualLayerDialog):
         layer.active_item = 0
         super().__init__(layer, parent)
         self.setWindowTitle("Ручная смешанная раскладка — вид сверху")
-        bar = QHBoxLayout()
+        bar = ToolRow()
         self.editor_layout.insertLayout(0, bar)
-        self.editor_layout.insertWidget(1, QLabel(
-            "После применения сохраните проект (Ctrl+S). Пересчёт или изменение заказа заменит раскладку."))
+        notice = QLabel("После применения сохраните проект (Ctrl+S). Пересчёт или изменение заказа заменит раскладку.")
+        notice.setWordWrap(True)
+        self.editor_layout.insertWidget(1, notice)
         self.repeat = QCheckBox("Повторить на всех уровнях текущей паллеты")
         self.repeat.setChecked(True)
         self.repeat_order = QCheckBox("Повторить на всех уровнях и паллетах заказа")
@@ -46,7 +47,7 @@ class MixedDialog(ManualLayerDialog):
         self.level = NoWheelComboBox()
         for combo in (self.types, self.level):
             combo.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.types.setMinimumContentsLength(20)
+        self.types.setMinimumContentsLength(32)
         self.level.setMinimumContentsLength(22)
         for i, row in enumerate(project.order):
             b = row.bundle
@@ -57,14 +58,14 @@ class MixedDialog(ManualLayerDialog):
             self.types.setItemData(i, QColor(mixed_color(i)), Qt.ItemDataRole.BackgroundRole)
         self.types.setToolTip(self.types.currentText())
         self.types.currentTextChanged.connect(self.types.setToolTip)
-        bar.addWidget(QLabel("Тип пачки"))
-        bar.addWidget(self.types, 1)
-        bar.addWidget(QLabel("Основание от пола, мм"))
-        bar.addWidget(self.level)
+        bar.first.addWidget(QLabel("Тип пачки"))
+        bar.first.addWidget(self.types, 1)
+        bar.second.addWidget(QLabel("Основание от пола, мм"))
+        bar.second.addWidget(self.level)
         self.copy_level = QPushButton("На уровень…")
         self.copy_level.setToolTip("Скопировать выделение или весь слой. Отключите повтор.")
         self.copy_level.clicked.connect(self.choose_destination)
-        bar.addWidget(self.copy_level)
+        bar.second.addWidget(self.copy_level)
         self.level.currentIndexChanged.connect(self.change_level)
         self.types.currentIndexChanged.connect(self.choose_type)
         self.update_levels()
