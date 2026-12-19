@@ -6,14 +6,15 @@ from dataclasses import replace
 from PySide6.QtCore import QRect, QRectF, Qt, QSignalBlocker
 from PySide6.QtGui import QLinearGradient, QShortcut, QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox, QSizePolicy, QStackedLayout,
+    QCheckBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
+    QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QScrollArea, QSizePolicy, QStackedLayout, QWidget,
 )
 
 from shapely import STRtree, affinity, box, shortest_line, get_parts
 
 from geometry.manual_contact import first_contact
 from geometry.manual_validation import collision_zone, contact_fraction, Report
+from gui.workspace import NoWheelComboBox, NoWheelDoubleSpinBox, NoWheelSpinBox
 from models.manual_layer import ManualLayer, ManualPlacement
 from visualization.outline import outline_path
 from visualization.strap import STRAP_COLOR, strap_span, straps_visible
@@ -60,6 +61,8 @@ class LayerView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setToolTip("Колесо — масштаб, зажатое колесо — панорама, Home — вся схема")
         self.setMinimumSize(500, 240)
+        # The scene size hint includes the extra panning area. Only reserve the minimum.
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
@@ -180,7 +183,9 @@ class ManualLayerDialog(QDialog):
             QLabel#layoutStatus { font-weight: 600; }
         """)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
-        self.resize(820, 650)
+        available = (parent or self).screen().availableGeometry()
+        height = 650 if isinstance(layer, ManualLayer) else 730
+        self.resize(min(960, available.width() - 24), min(height, available.height() - 48))
         self.layer = layer
         self.report = Report()
         self.report_z = 0
@@ -189,7 +194,17 @@ class ManualLayerDialog(QDialog):
         self.redo_stack = deque(maxlen=100)
         self.selected = None
         self.pending = None
-        layout = QVBoxLayout(self)
+        # Keep the validation result and actions visible even on short screens.
+        outer = QVBoxLayout(self)
+        self.editor_scroll = QScrollArea()
+        self.editor_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.editor_scroll.setWidgetResizable(True)
+        self.editor_scroll.setMinimumSize(500, 280)
+        body = QWidget()
+        layout = self.editor_layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.editor_scroll.setWidget(body)
+        outer.addWidget(self.editor_scroll, 1)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         add_button = QPushButton("Добавить")
@@ -223,9 +238,9 @@ class ManualLayerDialog(QDialog):
         buttons.addWidget(self.zoom_label)
         fit = QPushButton("Вся схема")
         fit.setToolTip("Показать всю схему (Home)")
-        fit.clicked.connect(self.view.fit_content)
+        fit.clicked.connect(self.show_full_view)
         buttons.addWidget(fit)
-        QShortcut(Qt.Key.Key_Home, self, activated=self.view.fit_content)
+        QShortcut(Qt.Key.Key_Home, self, activated=self.show_full_view)
         for keys, button in (
             (("R", "К"), self.rotate_button), (("Shift+R", "Shift+К"), self.reverse_button),
             (("F", "А"), self.flip_button), (("Delete",), self.remove_button),
@@ -234,13 +249,13 @@ class ManualLayerDialog(QDialog):
         ):
             for key in keys:
                 QShortcut(key, self, activated=button.click)
-        layout.addWidget(self.view)
+        layout.addWidget(self.view, 1)
         coordinates = QHBoxLayout()
         layout.addLayout(coordinates)
         self.relative = QCheckBox("Смещение")
         self.relative.toggled.connect(self.show_coordinates)
         coordinates.addWidget(self.relative)
-        self.x_field, self.y_field, self.step = QDoubleSpinBox(), QDoubleSpinBox(), QDoubleSpinBox()
+        self.x_field, self.y_field, self.step = NoWheelDoubleSpinBox(), NoWheelDoubleSpinBox(), NoWheelDoubleSpinBox()
         for label, field in (("X", self.x_field), ("Y", self.y_field), ("Шаг", self.step)):
             field.setDecimals(4)
             field.setRange(.0001 if field is self.step else -1e7, 1e7)
@@ -293,7 +308,7 @@ class ManualLayerDialog(QDialog):
         valid.setText("Проверка пройдена. Раскладку можно применить.")
         self.validation_row.addWidget(valid)
         self.validation_row.addWidget(self.warning)
-        layout.addLayout(self.validation_row)
+        outer.addLayout(self.validation_row)
         self.actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
         self.apply_button = self.actions.button(QDialogButtonBox.StandardButton.Ok)
@@ -302,7 +317,7 @@ class ManualLayerDialog(QDialog):
         self.actions.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         self.actions.accepted.connect(self.accept)
         self.actions.rejected.connect(self.reject)
-        layout.addWidget(self.actions)
+        outer.addWidget(self.actions)
         if isinstance(self.layer, ManualLayer):
             self.single_levels(layout)
         self.refresh_after_edit("Выберите пачку и перетащите её мышью.")
@@ -312,8 +327,8 @@ class ManualLayerDialog(QDialog):
         layout.insertLayout(0, bar)
         self.split_button = QPushButton("Редактировать уровни отдельно")
         self.split_button.clicked.connect(self.split_levels)
-        self.single_level = QComboBox()
-        self.single_level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.single_level = NoWheelComboBox()
+        self.single_level.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.single_level.setMinimumContentsLength(19)
         self.single_level.currentIndexChanged.connect(self.change_single_level)
         self.repeat_single = QPushButton("Повторять выбранный слой")
@@ -399,6 +414,10 @@ class ManualLayerDialog(QDialog):
             self.layer.placements[index] = replace(p, x_mm=p.x_mm + dx, y_mm=p.y_mm + dy)
         self.refresh_after_edit("Положение изменено.")
 
+    def show_full_view(self):
+        self.view.fit_content()
+        self.editor_scroll.ensureWidgetVisible(self.view, 0, 0)
+
     def locate_error(self):
         keys = sorted(self.report.invalid)
         if not keys:
@@ -414,6 +433,7 @@ class ManualLayerDialog(QDialog):
         self.redraw()
         self.view.auto_fit = False
         self.view.centerOn(self.items_by_index[index])
+        self.editor_scroll.ensureWidgetVisible(self.view, 0, 0)
 
     def upper_shapes(self):
         if self.layer.z+1 < len(self.layer.groups):
@@ -625,11 +645,11 @@ class ManualLayerDialog(QDialog):
         dialog.setWindowTitle("Повторить блок")
         layout = QFormLayout(dialog)
         x, y, right, top = self.selection_bounds()
-        nx, ny = QSpinBox(), QSpinBox()
+        nx, ny = NoWheelSpinBox(), NoWheelSpinBox()
         for field in (nx, ny):
             field.setRange(1, 10000)
         nx.setValue(2)
-        dx, dy = QDoubleSpinBox(), QDoubleSpinBox()
+        dx, dy = NoWheelDoubleSpinBox(), NoWheelDoubleSpinBox()
         for field, value in ((dx, right-x), (dy, top-y)):
             field.setDecimals(4)
             field.setRange(-1e7, 1e7)

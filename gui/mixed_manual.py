@@ -4,10 +4,11 @@ from collections import Counter
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QBrush, QColor, QPen
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QInputDialog
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QInputDialog
 
 from geometry.manual_validation import collision_zone
 from gui.manual_layer_dialog import InfoLabel, ManualLayerDialog, outline_path
+from gui.workspace import NoWheelComboBox
 from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, Piece, excess
 from visualization.pallet_scene import mixed_color
@@ -25,26 +26,27 @@ class MixedDialog(ManualLayerDialog):
         layer.active_item = 0
         super().__init__(layer, parent)
         self.setWindowTitle("Ручная смешанная раскладка — вид сверху")
-        self.resize(940, 700)
         bar = QHBoxLayout()
-        self.layout().insertLayout(0, bar)
-        self.layout().insertWidget(1, QLabel(
+        self.editor_layout.insertLayout(0, bar)
+        self.editor_layout.insertWidget(1, QLabel(
             "После применения сохраните проект (Ctrl+S). Пересчёт или изменение заказа заменит раскладку."))
         self.repeat = QCheckBox("Повторить на всех уровнях текущей паллеты")
         self.repeat.setChecked(True)
         self.repeat_order = QCheckBox("Повторить на всех уровнях и паллетах заказа")
         self.repeat_order.setChecked(True)
         self.repeat_order.setToolTip("Пересчитать весь заказ по выбранному слою.")
-        self.layout().insertWidget(2, self.repeat)
+        self.editor_layout.insertWidget(2, self.repeat)
         self.repeat_note = InfoLabel()
-        self.layout().insertWidget(3, self.repeat_order)
-        self.layout().insertWidget(4, self.repeat_note)
+        self.editor_layout.insertWidget(3, self.repeat_order)
+        self.editor_layout.insertWidget(4, self.repeat_note)
         self.repeat.toggled.connect(self.limit_repeat)
         self.repeat_order.toggled.connect(self.update_note)
         self.repeat.toggled.connect(self.update_note)
-        self.types = QComboBox()
-        self.level = QComboBox()
-        self.level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.types = NoWheelComboBox()
+        self.level = NoWheelComboBox()
+        for combo in (self.types, self.level):
+            combo.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.types.setMinimumContentsLength(20)
         self.level.setMinimumContentsLength(22)
         for i, row in enumerate(project.order):
             b = row.bundle
@@ -53,6 +55,8 @@ class MixedDialog(ManualLayerDialog):
             if row.kit:
                 self.types.setItemText(i, self.types.itemText(i) + f" · комплект №{row.kit}")
             self.types.setItemData(i, QColor(mixed_color(i)), Qt.ItemDataRole.BackgroundRole)
+        self.types.setToolTip(self.types.currentText())
+        self.types.currentTextChanged.connect(self.types.setToolTip)
         bar.addWidget(QLabel("Тип пачки"))
         bar.addWidget(self.types, 1)
         bar.addWidget(QLabel("Основание от пола, мм"))

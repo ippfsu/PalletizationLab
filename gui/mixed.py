@@ -6,12 +6,12 @@ from pathlib import Path
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QCheckBox,
-                               QLabel, QSpinBox, QTableWidget, QTableWidgetItem, QMessageBox,
+                               QLabel, QTableWidget, QTableWidgetItem, QMessageBox,
                                QAbstractItemView, QSplitter)
 from PySide6.QtCore import Qt
 
 from storage.results import inputs, read_mixed
-from gui.workspace import ALTERNATE_TIP, LOSS_TIP, NoWheelComboBox, layer_modes, number
+from gui.workspace import ALTERNATE_TIP, LOSS_TIP, NoWheelComboBox, NoWheelSpinBox, layer_modes, number
 from gui.mixed_manual import MixedDialog
 from models.kits import incomplete, requirements
 from models.mixed_manual import MixedLayer, excess
@@ -74,7 +74,7 @@ class MixedPage(QWidget):
         self.auto = QCheckBox("Автоподбор по паллете на группу")
         self.auto.toggled.connect(self.toggle)
         bar.addWidget(self.auto)
-        self.selector = QSpinBox()
+        self.selector = NoWheelSpinBox()
         self.selector.setPrefix("Паллета ")
         self.selector.setMinimum(1)
         self.selector.setKeyboardTracking(False)
@@ -244,13 +244,13 @@ class MixedPage(QWidget):
                                 "Для расчёта по DXF импортируйте контур в «Паллетизации» и нажмите «Заменить».")
                 mode.currentIndexChanged.connect(partial(self.change_geometry, row, mode))
                 self.table.setCellWidget(i, 12, mode)
-                qty = QSpinBox()
+                qty = NoWheelSpinBox()
                 qty.setRange(1, 2147483647)
                 qty.setToolTip("Изменение числа пачек пересчитает заказ в полных пачках.")
                 qty.setValue(row.quantity)
                 qty.valueChanged.connect(partial(self.change_quantity, i, row))
                 self.table.setCellWidget(i, 3, qty)
-                group = QSpinBox()
+                group = NoWheelSpinBox()
                 group.setRange(1, 1000000)
                 group.setKeyboardTracking(False)
                 group.setValue(row.group)
@@ -271,12 +271,12 @@ class MixedPage(QWidget):
                 self.table.setCellWidget(i, 16, separate)
                 self.show_limits(i)
                 self.cell(i, 10, row.boxes_for(row.quantity))
-                kit = QSpinBox()
+                kit = NoWheelSpinBox()
                 kit.setRange(0, 1000000)
                 kit.setSpecialValueText("Нет")
                 kit.setToolTip("Одинаковые номера связывают позиции. 0 — без связи.")
                 kit.setValue(row.kit)
-                units = QSpinBox()
+                units = NoWheelSpinBox()
                 units.setRange(0, 1000000)
                 units.setSpecialValueText("Макс")
                 units.setToolTip("Макс — по одной пачке этой позиции на каждый полный комплект. Лишние пачки остаются в остатке.")
