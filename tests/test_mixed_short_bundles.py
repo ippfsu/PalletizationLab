@@ -363,3 +363,78 @@ def test_automatic_extra_cannot_use_short_template_top():
     assert rest == [0, 0]
     assert [(p.item, p.short_boxes) for p in first] == [(0, 0), (0, 7)]
     assert len(second) == 1 and second[0].item == 1 and second[0].z == 144
+
+
+@pytest.mark.parametrize("limit, expected", [(313, 2), (314, 1)])
+def test_repeat_kit_short_height_only_for_last_copy(limit, expected):
+    project = example(kit=1, equal=True)
+    project.pallet = PalletSettings(800, 300, 144, limit)
+    project.order[0].set_boxes(17)
+    project.order[1].set_boxes(13)
+    template = [Piece(400, 0), Piece(0, 0, item=1)]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert len(pallets) == expected and rest == [0, 0]
+    for number, pallet in enumerate(pallets, 1):
+        assert Counter(p.item for p in pallet) == {0: 2//expected, 1: 2//expected}
+        assert all(p.x == (400 if p.item == 0 else 0) for p in pallet)
+        assert not MixedLayer(project, pallet).validate().errors
+        updated, _ = repeat_current(project, pallets, number, template, control=SearchControl())
+        assert updated == pallets
+    assert [(p.item, p.short_boxes) for d in pallets for p in d] == [(0, 0), (1, 0), (0, 7), (1, 3)]
+    local, _ = repeat_current(project, [[]], 1, template, control=SearchControl())
+    assert local == pallets[:1]
+
+
+def test_repeat_kit_two_to_one_does_not_shorten_unfinished_row():
+    project = example(kit=1, equal=True)
+    project.pallet = PalletSettings(800, 300, 144, 314)
+    project.order[0].per_kit = 2
+    project.order[0].set_boxes(17)
+    project.order[1].set_boxes(13)
+    template = [Piece(0, 0), Piece(400, 0, item=1)]
+    (pallet,), rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0, 1]
+    assert [(p.item, p.short_boxes) for p in pallet] == [(0, 0), (1, 0), (0, 7)]
+    project.pallet.max_total_height_mm = 313
+    assert repeat_layer(project, template, control=SearchControl()) == ([], [2, 2])
+
+
+@pytest.mark.parametrize("kit", [0, 1])
+def test_repeat_nested_dxf_short_tops(tmp_path, kit):
+    angle = profile(tmp_path/'angle', [(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
+    angle.bundle.boxes_per_bundle = 10
+    angle.bundle.single_box_height_mm = 10
+    angle.kit = kit
+    angle.set_boxes(17)
+    inset = OrderItem("Вставка", 1, BundleSettings("rectangular", 60, 60, 10, 10), kit=kit)
+    inset.set_boxes(13)
+    project = Project(pallet=PalletSettings(100, 100, 144, 314), order=[angle, inset])
+    template = [Piece(0, 0), Piece(40, 40, item=1)]
+    (pallet,), rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0, 0]
+    assert [(p.x, p.y, p.z, p.short_boxes) for p in pallet] == [
+        (0, 0, 144, 0), (40, 40, 144, 0), (0, 0, 244, 7), (40, 40, 244, 3)]
+    assert not MixedLayer(project, pallet).validate().errors
+    assert repeat_current(project, [[]], 1, template, control=SearchControl())[0] == [pallet]
+    sheet, = mixed_pallets(project, [pallet])
+    assert (sheet.boxes, sheet.height_mm) == (30, 314)
+    project.pallet.max_total_height_mm = 313
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert len(pallets) == 2 and rest == [0, 0]
+    assert all(not MixedLayer(project, deck).validate().errors for deck in pallets)
+
+
+@pytest.mark.parametrize("mode, expected", [("dxf_bounds", 1), ("polygonal_stack", 1), ("polygonal", 2)])
+def test_short_dxf_repeat_respects_stacking_mode(tmp_path, mode, expected):
+    row = profile(tmp_path/'angle', [(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
+    row.bundle.mode = mode
+    row.bundle.boxes_per_bundle = 10
+    row.bundle.single_box_height_mm = 10
+    row.set_boxes(17)
+    project = Project(pallet=PalletSettings(100, 100, 144, 314), order=[row])
+    template = [Piece(0, 0, True, flipped=True)]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert len(pallets) == expected and rest == [0]
+    assert [p.short_boxes for deck in pallets for p in deck] == [0, 7]
+    assert all(p.rotated and p.flipped for deck in pallets for p in deck)
+    assert all(not MixedLayer(project, deck).validate().errors for deck in pallets)

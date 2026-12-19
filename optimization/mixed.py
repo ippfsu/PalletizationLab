@@ -234,7 +234,7 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
             for i in {piece.item for piece in template}:
                 row = project.order[i]
                 boxes = row.box_quantity % row.bundle.boxes_per_bundle
-                if boxes and not row.kit and i not in later and row.bundle.mode == "rectangular":
+                if boxes and i not in later and i not in deck_only:
                     short_tops[i] = boxes, row.bundle.height_for(boxes)
         return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,
                           quantities if available is None else available, control, template, deck_only,
@@ -402,8 +402,11 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 pending[i] = max(reserved[i], capacity//volumes[i]) if auto else remaining[i]
             for i in manual_loose:
                 pending[i] = stack_capacity[i] if auto else remaining[i]
+            # A trial may reserve only some copies of a kit. The last bundle
+            # is short only when this trial consumes the entire remaining row.
+            final_tops = {i: top for i, top in short_tops.items() if pending[i] == remaining[i]}
             current, surfaces = _columns(template, pending, needed, sizes, scale, root,
-                                         base, limit, control, deck_only, short_tops)
+                                         base, limit, control, deck_only, final_tops)
             if any(needed[i] for i in manual):
                 return None
             if not any(pending[c[0]] for c in automatic):
@@ -434,15 +437,20 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             space = capacity
             current = []
             for group in groups:
-                unit_volume = sum(volumes[i]*unit for i, unit in group.items())
-                high = space//unit_volume
+                # Fixed columns can nest and end below nominal height. In that
+                # case bound them by slots, leaving the volume bound to extras.
+                unit_volume = sum(volumes[i]*unit for i, unit in group.items()
+                                  if not short_tops or i not in manual)
+                bounds = [space//unit_volume] if unit_volume else []
                 for i, unit in group.items():
                     if i in manual:
-                        high = min(high, stack_capacity[i]//unit)
-                if not auto:
-                    high = min(high, *(remaining[i]//unit for i, unit in group.items()))
+                        slots = stack_capacity[i] + int(i in short_tops)
+                        bounds.append(slots//unit)
+                    if not auto:
+                        bounds.append(remaining[i]//unit)
+                high = min(bounds)
                 low = 0
-                # Check the volume bound first. Regular grids often reach it.
+                # Try the upper bound first. Regular grids often reach it.
                 copies = high
                 while low < high:
                     control.checkpoint()
