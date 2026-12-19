@@ -18,12 +18,17 @@ class LayerGroup:
     short_boxes: int
 
 
-def _code(index):
+def scheme_code(index):
     code = ""
     while index:
         index, letter = divmod(index-1, 26)
         code = chr(65+letter) + code
     return code
+
+
+def layer_signature(layer):
+    """Ignore elevation and drawing order, but preserve every physical difference."""
+    return tuple(sorted((p.item, p.x, p.y, p.angle, p.flipped, p.height_mm) for p, _ in layer))
 
 
 def group_layers(view):
@@ -33,15 +38,14 @@ def group_layers(view):
     part, = view.data.parts
     groups = {}
     for number, z in enumerate(sorted(view.layers), 1):
-        key = tuple(sorted((p.item, p.x, p.y, p.angle, p.flipped, p.height_mm)
-                           for p, _ in view.layers[z]))
+        key = layer_signature(view.layers[z])
         groups.setdefault(key, []).append((number, z))
     result = []
     for index, (key, occurrences) in enumerate(groups.items(), 1):
         numbers, elevations = zip(*occurrences)
         short = part.short_boxes if numbers[-1] == len(view.layers) else 0
         boxes = (len(key) - bool(short)) * part.per_bundle + short
-        result.append(LayerGroup(_code(index), numbers, elevations, len(key), boxes, short))
+        result.append(LayerGroup(scheme_code(index), numbers, elevations, len(key), boxes, short))
     if sum(g.boxes * len(g.numbers) for g in result) != part.boxes:
         raise ValueError("Количество коробок по слоям не совпадает с составом паллеты.")
     return result

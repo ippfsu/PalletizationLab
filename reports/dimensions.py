@@ -108,10 +108,11 @@ def _line(painter, frame, shape, value, name, direction):
     _label(painter, rect, f"{name}  {mm(value)}", color, True)
 
 
-def dimensioned_figure(view: TopView, elevation, *, step_height=None):
+def dimensioned_figure(view: TopView, elevation, *, step_height=None, step_number=None):
     """Document callback. Draw the selected level and the complete pallet height."""
     draw = view.figure(elevation, previous=step_height is not None)
     dims = measure(view, elevation)
+    after = "Высота после шага" if step_number is None else f"Высота после шага {step_number} —"
 
     def paint(painter, rect):
         sidebar = rect.width() >= 2700 and rect.width() > 2*rect.height()
@@ -167,7 +168,7 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
                     text = ("! " if failed else "") + dims.side(i)
                     _label(painter, row.adjusted(w*0.4, 0, 0, 0), text, "#963710" if failed else styles.INK, True)
                 _label(painter, QRectF(x, y+300, w, 60), dims.requirement, styles.INK)
-                height = (f"Высота после шага {mm(step_height)} мм" if step_height is not None
+                height = (f"{after} {mm(step_height)} мм" if step_height is not None
                           else f"Высота с паллетой {mm(dims.total_height)} мм")
                 _label(painter, QRectF(x, y+370, w, 60), height, styles.INK, True)
                 _label(painter, QRectF(x, y+430, w, 60), f"Основание {mm(dims.base_height)} мм", styles.INK)
@@ -182,7 +183,7 @@ def dimensioned_figure(view: TopView, elevation, *, step_height=None):
             _label(painter, QRectF(x, y+127, w, 60), dims.requirement, styles.INK)
             height = f"Высота с паллетой {mm(dims.total_height)} мм · основание {mm(dims.base_height)} мм"
             if step_height is not None:
-                height = f"Высота после шага {mm(step_height)} мм · основание {mm(dims.base_height)} мм"
+                height = f"{after} {mm(step_height)} мм · основание {mm(dims.base_height)} мм"
             _label(painter, QRectF(x, y+190, w, 60), height, styles.INK)
         finally:
             painter.restore()

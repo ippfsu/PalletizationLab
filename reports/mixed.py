@@ -38,10 +38,10 @@ def mixed_card(data, picture, *, level=1, group=1, copies=1, warning="", sheet=S
                                dims.total_height-dims.base_height)))
     facts = [f"Коробок на паллете   {data.boxes}",
              f"Пачек   {len(data.positions)}     /     Позиций   {len(data.parts)}",
-             f"Груз   {size} мм", f"Отметка установки   {mm(z)} мм от пола"]
+             f"Груз   {size} мм"]
     if data.height_limit_mm is not None:
         facts.append(f"Предел с паллетой   {mm(data.height_limit_mm)} мм")
-    caption = f"Уровень {level} из {len(levels)}   ·   Пачек на отметке {len(view.layers[z])}"
+    caption = f"Слой {level} из {len(levels)}   ·   Пачек в слое {len(view.layers[z])}"
     footer = f"{date.today():%d.%m.%Y}   ·   Размеры в мм   ·   Передний край внизу\n"
     footer += legend(view.layers[z])
     if any(part.short_boxes for part in data.parts):

@@ -63,3 +63,66 @@ def test_insertion_limits():
     project.pallet.max_total_height_mm = 300
     with pytest.raises(ValueError, match="высоты"):
         installation(data, project)
+
+
+def test_repeated_steps_preserve_order_and_final_height(monkeypatch):
+    from PySide6.QtGui import QPainter
+    from PySide6.QtWidgets import QApplication
+    from reports.steps import step_documents
+
+    app = QApplication.instance() or QApplication([])
+    data, project = sample()
+    part, other = data.parts
+    a, b = data.positions
+    # The drawing order changes. The taller item on step 1 remains the highest.
+    positions = [replace(b, x=300, y=0, z=144, height_mm=600)]
+    for i in range(4):
+        pair = [replace(a, x=x, z=144+100*i, angle=90*(i % 2)) for x in (0, 100)]
+        positions.extend(reversed(pair) if i >= 2 else pair)
+    data = replace(data, positions=tuple(positions),
+                   parts=(replace(part, bundles=8, boxes=80), replace(other, length_mm=150, width_mm=150, height_mm=600)))
+    docs = step_documents(data, project)
+    assert [label for label, _ in docs] == ["Шаг 1", "Шаги 2, 4", "Шаг 3"]
+    assert all("A → B → C → B" in doc.project for _, doc in docs)
+    assert [doc.pages[-1].rows[-1].cells[-1] for _, doc in docs] == ["30", "40", "20"]
+    assert len({doc.pages[0].figure_height for _, doc in docs}) == 1
+    drawn = []
+    original = QPainter.drawText
+
+    def capture(self, *args):
+        if isinstance(args[-1], str):
+            drawn.append(args[-1])
+        return original(self, *args)
+
+    monkeypatch.setattr(QPainter, "drawText", capture)
+    for _, doc in docs:
+        assert not doc.image(0, 100).isNull()
+    assert any("Высота после шага 4 — 744 мм" in s for s in drawn)
+    assert not any("Опустить сверху" in s for s in drawn)
+
+
+def test_step_groups_distinguish_positions_flips_and_heights():
+    from reports.projections import TopView
+    from reports.steps import _groups
+
+    data, _ = sample()
+    a, _ = data.positions
+    variations = [{}, {"x": 1}, {"y": 1}, {"angle": 180}, {"flipped": True},
+                  {"height_mm": 80}, {"item": 1}, {}]
+    data = replace(data, positions=tuple(replace(a, z=144+100*i, **changes)
+                                         for i, changes in enumerate(variations)))
+    groups = _groups(TopView(data), data.levels)
+    assert [steps for steps, _, _ in groups] == [[1, 8], [2], [3], [4], [5], [6], [7]]
+
+
+def test_long_alternation_has_only_two_schemes():
+    from reports.projections import TopView
+    from reports.steps import _groups
+
+    data, _ = sample()
+    a, _ = data.positions
+    data = replace(data, positions=tuple(replace(a, z=144+50*i, height_mm=50, angle=180*(i%2))
+                                         for i in range(24)))
+    groups = _groups(TopView(data), data.levels)
+    assert [steps for steps, _, _ in groups] == [list(range(1, 25, 2)), list(range(2, 25, 2))]
+    assert [height for _, _, height in groups] == [1294, 1344]

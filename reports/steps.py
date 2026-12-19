@@ -11,6 +11,7 @@ from geometry.orientation import orient
 from models.kits import incomplete, requirements
 from reports.dimensions import dimensioned_figure, mm
 from reports.labels import legend
+from reports.layers import layer_signature, scheme_code
 from reports.layout import Document, Sheet
 from reports.projections import TopView
 from visualization.pallet_scene import mixed_color
@@ -77,6 +78,49 @@ def installation(data, project):
     return replace(data, positions=tuple(poses))
 
 
+def _groups(view, levels):
+    """Keep actual step numbers and the cumulative height, including taller neighbours."""
+    groups = {}
+    heights = {}
+    top = view.data.base_mm[2]
+    for number, z in enumerate(levels, 1):
+        layer = view.layers[z]
+        top = max(top, max(z+p.height_mm for p, _ in layer))
+        heights[number] = top
+        groups.setdefault(layer_signature(layer), []).append(number)
+    result = []
+    for numbers in groups.values():
+        # Long regular alternations still need only one drawing per pattern.
+        if len(numbers) > 5:
+            stride = numbers[1]-numbers[0]
+            if stride > 1 and all(b-a == stride for a, b in zip(numbers, numbers[1:])):
+                label = f"{numbers[0]}, {numbers[1]}, {numbers[2]}, …, {numbers[-1]}"
+                result.append((numbers, label, heights[numbers[-1]]))
+                continue
+        # Keep long, irregular sequences readable even on narrow sheets.
+        spans = []
+        for n in numbers:
+            if spans and n == spans[-1][1]+1:
+                spans[-1] = (spans[-1][0], n)
+            else:
+                spans.append((n, n))
+        for start in range(0, len(spans), 5):
+            batch = spans[start:start+5]
+            label = ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in batch)
+            steps = [n for a, b in batch for n in range(a, b+1)]
+            result.append((steps, label, heights[steps[-1]]))
+    return sorted(result, key=lambda group: group[0][0])
+
+
+def _step_words(count):
+    if not 11 <= count % 100 <= 14:
+        if count % 10 == 1:
+            return "одинаковый слой", "шаг"
+        if count % 10 in (2, 3, 4):
+            return "одинаковых слоя", "шага"
+    return "одинаковых слоёв", "шагов"
+
+
 def step_documents(data, project, *, copies=1, sheet=Sheet()):
     data = installation(data, project)
     view = TopView(data)
@@ -88,8 +132,16 @@ def step_documents(data, project, *, copies=1, sheet=Sheet()):
     docs = []
     pallet = (f"Паллета № {data.number}" if copies == 1
               else f"Паллеты № {data.number}–{data.number+copies-1}")
-    top = data.base_mm[2]
-    for n, z in enumerate(levels, 1):
+    groups = _groups(view, levels)
+    order = ""
+    if any(steps[-1]-steps[0]+1 != len(steps) for steps, _, _ in groups):
+        if len(levels) <= 16:
+            codes = {n: scheme_code(i) for i, (steps, _, _) in enumerate(groups, 1) for n in steps}
+            order = "Снизу вверх   " + " → ".join(codes[n] for n in range(1, len(levels)+1))
+        else:
+            order = "Укладывайте по номерам шагов снизу вверх."
+    for index, (steps, numbers, top) in enumerate(groups, 1):
+        z = levels[steps[0]-1]
         layer = view.layers[z]
         counts = Counter((p.item, p.height_mm) for p, _ in layer)
         rows, total, short = [], 0, False
@@ -103,19 +155,33 @@ def step_documents(data, project, *, copies=1, sheet=Sheet()):
             rows.append((f"{i+1:02d}", name + (" · неполная" if reduced else ""),
                          size, per, count, count*per))
             total += count*per
-            top = max(top, z+height)
-        rows.append(("", "Добавить на шаге", "", "", len(layer), total))
-        subtitle = f"{data.project}\nОпустить сверху до отметки {mm(z)} мм от пола. Серым показано уже уложенное."
+        count = len(steps)
+        label = ("Шаг " if count == 1 else "Шаги ") + numbers
+        subtitle = data.project
+        if order:
+            subtitle += f"\nСхема {scheme_code(index)}   ·   {order}"
+        if count > 1:
+            layers_word, steps_word = _step_words(count)
+            if steps[-1]-steps[0]+1 == count:
+                subtitle += f"\nУложите {count} {layers_word} по этой схеме."
+            else:
+                subtitle += "\nНа каждом из указанных шагов уложите один слой по схеме."
+            rows.append(("", "На один слой", "", "", len(layer), total))
+            rows.append(("", f"Всего за {count} {steps_word}", "", "", len(layer)*count, total*count))
+        else:
+            rows.append(("", "Всего на шаге", "", "", len(layer), total))
+        if steps[0] > 1:
+            subtitle += f"\nСерым показаны пачки, уложенные до шага {steps[0]}."
         footer = f"{date.today():%d.%m.%Y}   ·   Передний край внизу   ·   Размеры в мм\n" + legend(layer)
         if short:
             footer += "\nШтриховка — выбранное место неполной пачки."
         footer += "\nПроверена геометрия укладки. Прочность и устойчивость требуют отдельной проверки." + warning
-        doc = Document(f"Шаг {n} из {len(levels)}   /   {pallet}", subtitle,
+        doc = Document(f"{label} из {len(levels)}   /   {pallet}", subtitle,
                        [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
                         ("Пачек", 1.5), ("Коробок", 1.9)], rows,
-                       figure=dimensioned_figure(view, z, step_height=top), min_figure=1000,
+                       figure=dimensioned_figure(view, z, step_height=top, step_number=steps[-1]), min_figure=1000,
                        row_colors=colors, aspect=0.95, paper=sheet.paper, orientation=sheet.orientation, footer=footer)
-        docs.append((f"Шаг {n}", doc))
+        docs.append((label, doc))
     height = min(doc.pages[0].figure_height for _, doc in docs)
     for _, doc in docs:
         doc.pages[0] = replace(doc.pages[0], figure_height=height)

@@ -71,7 +71,18 @@ def test_mixed_ranges_and_short_bundle(window, tmp_path):
     data, _, copies = items[0]
     image = QImage(80, 60, QImage.Format_RGB32)
     docs = list(packet(window, options, data, image, copies))
-    assert len(docs) == 9
+    assert len(docs) == 2
+    assert docs[1].title.startswith("Шаги 1–8 из 8")
+    assert "Уложите 8 одинаковых слоёв" in docs[1].project
+    assert docs[1].pages[-1].rows[-2].cells[-2:] == ("8", "160")
+    assert docs[1].pages[-1].rows[-1].cells[-2:] == ("64", "1280")
+    last, _, count = items[-1]
+    short = list(packet(window, options, last, image, count))
+    assert len(short) == 3
+    assert short[1].title.startswith("Шаги 1–7 из 8")
+    assert short[2].title.startswith("Шаг 8 из 8")
+    assert "неполная" in short[2].pages[0].rows[0].cells[1]
+    assert [doc.pages[-1].rows[-1].cells[-1] for doc in short[1:]] == ["1120", "153"]
     for doc in docs:
         assert "№ 1–2" in doc.title and "Цех" in doc.project and "Заказ № 42" in doc.project
     folder = save_batch(window, tmp_path, options, lambda _: True)
