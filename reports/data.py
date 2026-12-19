@@ -35,6 +35,7 @@ class Part:
     candidate: int
     kit: int
     profile: Polygon | None = None
+    rectangular: bool = False
 
     @property
     def short_boxes(self):
@@ -81,7 +82,7 @@ def _part(i, name, bundle, count, boxes, kit=0, *, profile=None, dimensions=None
     return Part(i, name, length, width, bundle.bundle_height_mm,
                 bundle.boxes_per_bundle, count, boxes,
                 bundle.dxf_source if bundle.mode != "rectangular" else None,
-                bundle.dxf_candidate_index, kit, profile)
+                bundle.dxf_candidate_index, kit, profile, bundle.mode == "rectangular")
 
 
 def _pallet(project, number, parts, positions, *, mixed=False):

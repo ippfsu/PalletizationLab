@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import replace
 
 from PySide6.QtCore import QRect, QRectF, Qt, QSignalBlocker
-from PySide6.QtGui import QShortcut, QBrush, QColor, QPainter, QPen
+from PySide6.QtGui import QLinearGradient, QShortcut, QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
     QPushButton, QVBoxLayout, QRubberBand, QFormLayout, QSpinBox, QComboBox, QSizePolicy, QStackedLayout,
@@ -16,6 +16,7 @@ from geometry.manual_contact import first_contact
 from geometry.manual_validation import collision_zone, contact_fraction, Report
 from models.manual_layer import ManualLayer, ManualPlacement
 from visualization.outline import outline_path
+from visualization.strap import STRAP_COLOR, strap_span, straps_visible
 
 
 class InfoLabel(QLabel):
@@ -469,6 +470,24 @@ class ManualLayerDialog(QDialog):
             guide.hide()
             self.guides.append(guide)
 
+    def bundle_brush(self, placement, selected, rect):
+        color = QColor(self.fill_color(placement, selected))
+        if isinstance(self.layer, ManualLayer):
+            rectangular = self.layer.rectangular
+        else:
+            rectangular = self.layer.project.order[placement.item].bundle.mode == "rectangular"
+        if not rectangular or not straps_visible():
+            return QBrush(color)
+        # A brush leaves hit testing, drag outlines and error hatching intact.
+        axis, start, end = strap_span(rect.width(), rect.height())
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft() if axis else rect.topRight())
+        span = rect.height() if axis else rect.width()
+        gradient.setColorAt(start/span - .0001, color)
+        gradient.setColorAt(start/span, QColor(STRAP_COLOR))
+        gradient.setColorAt(end/span, QColor(STRAP_COLOR))
+        gradient.setColorAt(end/span + .0001, color)
+        return QBrush(gradient)
+
     def redraw(self):
         background = (self.layer.z, self.layer.envelope.bounds, self.above.isChecked(), getattr(self.layer, "independent", None))
         rebuild = getattr(self, "background_key", None) != background
@@ -498,6 +517,7 @@ class ManualLayerDialog(QDialog):
                     item.setData(0, index)
                 else:
                     item.setPath(outline_path(shape))
+                self.drawn_styles.pop(index, None)
                 self.snap_bounds.append(shape.bounds)
                 self.zones.append(self.zone(placement, shape))
             elif changed:
@@ -513,7 +533,7 @@ class ManualLayerDialog(QDialog):
                     pen = QPen(QColor("#bc1929"), 3)
                 pen.setCosmetic(True)
                 item.setPen(pen)
-                item.setBrush(QBrush(QColor(self.fill_color(placement, selected))))
+                item.setBrush(self.bundle_brush(placement, selected, item.path().boundingRect()))
                 item.setZValue(2 if selected else 1)
                 self.drawn_styles[index] = style
             regions = self.report.regions.get((self.report_z, index), ())

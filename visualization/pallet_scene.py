@@ -87,6 +87,10 @@ def prepare_pallet_scene(variant, *, geometry=None, manual=False, control):
             batches.append(BundleInstances(positions, size=shape))
             continue
         profile = orient(geometry, *shape)
+        if manual and variant.rectangular:
+            _, _, x, y = profile.bounds
+            batches.append(BundleInstances(positions, size=(x, y, height)))
+            continue
         mesh = polygon_prism_mesh_data(profile, 0, height, checkpoint=control.checkpoint)
         batches.append(BundleInstances(positions, mesh=mesh))
     control.progress(100, "3D-модель подготовлена")

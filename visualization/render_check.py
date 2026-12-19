@@ -31,7 +31,7 @@ def check_pallet_rendering(report):
         scene = prepare_pallet_scene(layout, geometry=geometry, control=SearchControl())
         plotter = pv.Plotter(off_screen=True, window_size=(600, 450))
         try:
-            drawn = draw_pallet_scene(plotter, scene)
+            drawn = draw_pallet_scene(plotter, scene, show_strap=True)
             plotter.show(auto_close=False)
             actors = [
                 actor for actor in plotter.renderer.actors.values()
@@ -39,7 +39,8 @@ def check_pallet_rendering(report):
                 and actor.GetMapper().IsA("vtkGlyph3DMapper")
             ]
             submitted = sum(actor.GetMapper().GetInput().GetNumberOfPoints() for actor in actors)
-            expected = 12800 * (1 if geometry is None else 2)
+            # Rectangles have body + strap, DXF has material + outline.
+            expected = 12800 * 2
             if scene.bundle_count != 12800 or submitted != expected:
                 raise RuntimeError(f"{name}: only {submitted} of {expected} instances were submitted.")
 
@@ -80,6 +81,14 @@ def check_pallet_rendering(report):
             if not all(actor.GetVisibility() for actor in actors) or not drawn.pallet.GetVisibility():
                 raise RuntimeError(f"{name}: full load was not restored after selecting a layer.")
             report(f"{name}: layer isolation, X/Y/Z rotation and both PNG backgrounds passed.")
+            if geometry is None:
+                plain = draw_pallet_scene(plotter, scene, show_strap=False)
+                if any(len(group) != 1 for _, _, group in plain.groups):
+                    raise RuntimeError("Strap actors still present when disabled.")
+                delta = np.count_nonzero(np.any(with_load != plotter.screenshot(), axis=2))
+                if not delta:
+                    raise RuntimeError("Straps did not affect the rendered image.")
+                report(f"{name}: hiding straps changed {delta} pixels.")
         finally:
             plotter.close()
 

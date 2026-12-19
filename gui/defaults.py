@@ -17,6 +17,7 @@ def factory():
     data = Project().to_dict()
     return {key: data[key] for key in ("name", "pallet", "bundle", "optimization", "truck",
                                        "auto_quantity", "box_quantity")} | {
+        "show_strap": True,
         "mixed": {"quantity": 1, "kit": 0, "per_kit": 0, "repeat": True, "repeat_current": True}}
 
 
@@ -54,7 +55,7 @@ class DefaultsDialog(QDialog):
         self.resize(665, 540)
         layout = QVBoxLayout(self)
         note = QLabel("Настройки применяются при запуске программы и создании новых проектов. "
-                      "Открытый проект останется без изменений.")
+                      "Видимость ленты обновляется сразу после сохранения.")
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs = QTabWidget()
@@ -117,6 +118,8 @@ class DefaultsDialog(QDialog):
         field("bundle.single_box_height_mm", "Высота одной коробки")
         field("bundle.boxes_per_bundle", "Коробок в пачке", integer(1, 100000))
         field("box_quantity", "Количество коробок", BoxQuantity())
+        strap = field("show_strap", "Отображать ленту", QCheckBox())
+        strap.setToolTip("Только для прямоугольных пачек в обоих режимах и при печати. На расчёт не влияет.")
         self.dxf_label = QLabel()
         self.dxf_label.setWordWrap(True)
         form.addRow("Исходный DXF", self.dxf_label)

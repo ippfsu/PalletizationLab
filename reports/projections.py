@@ -9,6 +9,7 @@ from geometry.orientation import orient
 from reports import styles
 from reports.data import PalletData
 from visualization.outline import outline_path
+from visualization.strap import STRAP_COLOR, strap_span, straps_visible
 from visualization.pallet_scene import mixed_color
 
 
@@ -21,6 +22,9 @@ class TopView:
         self.deck = QRectF(0, -width, length, width)
         self.bounds = QRectF(self.deck)
         self.paths = {}
+        self.straps = {}
+        self.fills = {part.item: QColor(mixed_color(part.item)).lighter(125) for part in data.parts}
+        rectangles = {part.item for part in data.parts if part.rectangular} if straps_visible() else set()
         self.heights = {part.item: part.height_mm for part in data.parts}
         self.layers = defaultdict(list)
         profiles = {}
@@ -34,6 +38,16 @@ class TopView:
             if key not in self.paths:
                 shape = orient(profiles[pos.item], pos.angle, pos.flipped)
                 self.paths[key] = outline_path(shape)
+                if pos.item in rectangles:
+                    rect = self.paths[key].boundingRect()
+                    axis, start, end = strap_span(rect.width(), rect.height())
+                    if axis:
+                        rect.setTop(-end)
+                        rect.setBottom(-start)
+                    else:
+                        rect.setLeft(start)
+                        rect.setRight(end)
+                    self.straps[key] = rect
             path = self.paths[key]
             self.layers[pos.z].append((pos, path))
             self.bounds = self.bounds.united(path.boundingRect().translated(pos.x, -pos.y))
@@ -75,9 +89,12 @@ class TopView:
                             painter.drawPath(path.translated(pos.x, -pos.y))
                 painter.setPen(QPen(QColor(styles.INK), 2.5/scale))
                 for pos, path in self.layers[elevation]:
-                    painter.setBrush(QColor(mixed_color(pos.item)).lighter(125))
+                    painter.setBrush(self.fills[pos.item])
                     outline = path.translated(pos.x, -pos.y)
                     painter.drawPath(outline)
+                    strap = self.straps.get((pos.item, pos.angle, pos.flipped))
+                    if strap is not None:
+                        painter.fillRect(strap.translated(pos.x, -pos.y), QColor(STRAP_COLOR))
                     if pos.height_mm < self.heights[pos.item] - 1e-7:
                         _hatch(painter, outline, scale)
                 # Keep the reference edge visible even under overhanging cargo.

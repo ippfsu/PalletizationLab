@@ -93,6 +93,8 @@ def draw_marks(painter, view, elevation, transform):
         painter.save()
         try:
             painter.translate(origin)
+            if key in view.straps:
+                painter.fillRect(mark.rect, view.fills[pos.item])
             _draw(painter, mark, pos.angle, pos.height_mm < view.heights[pos.item]-1e-7)
         finally:
             painter.restore()

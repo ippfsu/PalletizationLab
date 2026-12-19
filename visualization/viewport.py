@@ -14,10 +14,9 @@ from PySide6.QtWidgets import (
 
 from reports.names import export_name
 from visualization.pallet_scene import PalletScene
+from visualization.strap import STRAP_COLOR, bundle_meshes, straps_visible
+from visualization.wooden_pallet import add_pallet
 from visualization.view_controls import export_pallet_png, rotate_camera
-
-
-PALLET_COLOR = "#d4ae7f"
 
 
 def _bundle_fill(color: str) -> str:
@@ -46,6 +45,7 @@ class Viewport(QFrame):
         self.plotter = None
         self.full_scene = None
         self.drawn_pallet = None
+        self.demo = True
         self.add_controls()
         try:
             from pyvistaqt import QtInteractor
@@ -136,17 +136,34 @@ class Viewport(QFrame):
             QMessageBox.warning(self, "Экспорт PNG", str(exc))
 
     def _build_demo_scene(self, pv):
-        pallet = pv.Box(bounds=(0, 1200, 0, 800, 0, 140))
-        bundle = pv.Box(bounds=(80, 480, 80, 380, 140, 340))
-        self.plotter.add_mesh(pallet, color=PALLET_COLOR, show_edges=True)
-        self.plotter.add_mesh(bundle, color=_bundle_fill("#d5dce3"), show_edges=True)
+        add_pallet(self.plotter, pv, (1200, 800, 144))
+        bundle, strap = bundle_meshes(pv, (400, 300, 200), show_strap=straps_visible())
+        origin = (80, 80, 144)
+        self.plotter.add_mesh(bundle.translate(origin), color=_bundle_fill("#d5dce3"), show_edges=True)
+        if strap is not None:
+            self.plotter.add_mesh(strap.translate(origin), color=STRAP_COLOR)
         self.plotter.add_axes()
         self.plotter.set_background("#202833")
         self.plotter.view_isometric()
         self.plotter.reset_camera()
 
+    def refresh_straps(self):
+        if self.plotter is None:
+            return
+        if self.demo:
+            import pyvista as pv
+            self.plotter.clear()
+            self._build_demo_scene(pv)
+        elif self.drawn_pallet and any(b.size is not None for b in self.full_scene.batches):
+            camera = self.plotter.camera.copy()
+            self.drawn_pallet = draw_pallet_scene(self.plotter, self.full_scene)
+            if self.layer_selector.value():
+                self.show_layer(self.layer_selector.value())
+            self.plotter.camera = camera
+            self.plotter.render()
 
     def clear_layout(self):
+        self.demo = False
         self.full_scene = None
         self.drawn_pallet = None
         self.controls.setVisible(False)
@@ -157,6 +174,7 @@ class Viewport(QFrame):
             self._label.setText("Схема укладки отсутствует")
 
     def show_pallet_scene(self, scene):
+        self.demo = False
         self.full_scene = scene
         with QSignalBlocker(self.layer_selector):
             self.layer_selector.setRange(0, scene.layers)
@@ -218,7 +236,7 @@ def _caption_font():
     return None
 
 
-def draw_pallet_scene(plotter, scene):
+def draw_pallet_scene(plotter, scene, *, show_strap=None):
     """Submit each orientation as one instanced draw, then present one frame."""
     import pyvista as pv
     from vtkmodules.vtkRenderingCore import vtkActor, vtkGlyph3DMapper
@@ -238,24 +256,25 @@ def draw_pallet_scene(plotter, scene):
         return actor
 
     # Build actors before replacing the previous scene.
+    if show_strap is None:
+        show_strap = straps_visible()
     groups = []
     for batch in scene.batches:
         points = pv.PolyData(batch.origins, force_float=False)
         fill = _bundle_fill(batch.color)
         if batch.size is not None:
-            x, y, z = batch.size
-            mesh = pv.Box(bounds=(0, x, 0, y, 0, z))
+            mesh, strap = bundle_meshes(pv, batch.size, show_strap=show_strap)
             actors = [bundle_actor(points, mesh, fill, show_edges=True)]
+            if strap is not None:
+                actors.append(bundle_actor(points, strap, STRAP_COLOR))
         else:
             vertices, faces, lines = batch.mesh
             actors = [bundle_actor(points, pv.PolyData(vertices, faces), fill),
                       bundle_actor(points, pv.PolyData(vertices, lines=lines), "#8795a5")]
         groups.append((batch, points, actors))
 
-    length, width, base = scene.pallet_size
-    pallet = pv.Box(bounds=(0, length, 0, width, 0, max(1.0, base)))
     plotter.clear()
-    pallet_actor = plotter.add_mesh(pallet, color=PALLET_COLOR, show_edges=True, render=False)
+    pallet_actor = add_pallet(plotter, pv, scene.pallet_size)
     for _, _, actors in groups:
         for actor in actors:
             plotter.add_actor(actor, reset_camera=False, render=False)

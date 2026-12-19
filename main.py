@@ -39,6 +39,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.defaults = read_defaults()
+        QApplication.instance().setProperty("show_strap", self.defaults["show_strap"])
         self.project = Project.from_dict(self.defaults)
         self.row_defaults = self.defaults["mixed"]
         self.project_file: Path | None = None
@@ -125,8 +126,13 @@ class MainWindow(QMainWindow):
     def edit_defaults(self):
         dialog = DefaultsDialog(self.defaults, self)
         if dialog.exec():
+            changed = self.defaults["show_strap"] != dialog.data["show_strap"]
             self.defaults = dialog.data
-            self.statusBar().showMessage("Умолчания сохранены для новых проектов.")
+            if changed:
+                QApplication.instance().setProperty("show_strap", self.defaults["show_strap"])
+                self.pallet_page.viewport.refresh_straps()
+                self.mixed_page.view.refresh_straps()
+            self.statusBar().showMessage("Умолчания сохранены.")
 
     def _create_actions(self):
         file_menu = self.menuBar().addMenu("Файл")
