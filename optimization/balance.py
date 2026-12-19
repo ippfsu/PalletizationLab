@@ -147,6 +147,79 @@ class Balance:
             changed = True
         return changed
 
+    def _translation(self, mx, my, volume, left, front, right, back):
+        def shift(moment, low, high, allowance):
+            # A rigid translation must keep the entire footprint on the deck.
+            inset = max(0, -allowance)
+            low, high = low-inset, high-inset
+            if low+high < -1e-8:
+                return 0.
+            return max(-low, min(high, -moment/volume))
+
+        deck = self.project.pallet
+        return shift(mx, left, right, deck.max_overhang_mm), shift(my, front, back, deck.overhang_y)
+
+    def _aligned_rows(self, pallet, vertical):
+        deck = self.project.pallet
+        length, width = deck.length_mm, deck.width_mm
+        if vertical:
+            length, width = width, length
+        levels = defaultdict(lambda: defaultdict(list))
+        for i, p in enumerate(pallet):
+            if i % 256 == 0:
+                self.control.checkpoint()
+            w, h = self.profile(p)[4:6]
+            if vertical:
+                levels[p.z][p.x].append((p.y, i, h, w))
+            else:
+                levels[p.z][p.y].append((p.x, i, w, h))
+        trial = list(pallet)
+        for level in levels.values():
+            self.control.checkpoint()
+            rows = [level[key] for key in sorted(level)]
+            depths = [max(h for _, _, _, h in row) for row in rows]
+            y = (width-sum(depths))/2
+            for row, depth in zip(rows, depths):
+                x = (length-sum(w for _, _, w, _ in row))/2
+                for _, i, w, _ in sorted(row):
+                    trial[i] = replace(pallet[i], x=y if vertical else x, y=x if vertical else y)
+                    x += w
+                y += depth
+        return trial
+
+    def center_rows(self, pallet):
+        """Close gaps in rectangular levels without changing any elevation."""
+        from optimization.mixed_support import MaterialSupport
+
+        deck = self.project.pallet
+        moments = self._moments(pallet)
+        mx, my, volume, left, front, right, back = moments
+        if min(left, front, right, back) < -1e-8:
+            return pallet
+        # A bridge prevents column exchanges, but can move with the whole load.
+        dx, dy = self._translation(*moments)
+        best = [replace(p, x=p.x+dx, y=p.y+dy) for p in pallet] if dx or dy else pallet
+        offset = hypot(mx/volume+dx, my/volume+dy)
+        if offset < 1e-7:
+            return best
+        for vertical in (False, True):
+            trial = self._aligned_rows(pallet, vertical)
+            data = self._moments(trial)
+            tx, ty, _, x0, y0, x1, y1 = data
+            if (x0+x1 < left+right-1e-8 or y0+y1 < front+back-1e-8
+                    or min(x0, x1) < max(0, -deck.max_overhang_mm)-1e-8
+                    or min(y0, y1) < max(0, -deck.overhang_y)-1e-8):
+                continue
+            dx, dy = self._translation(*data)
+            distance = hypot(tx/volume+dx, ty/volume+dy)
+            if distance >= offset-1e-7:
+                continue
+            trial = [replace(p, x=p.x+dx, y=p.y+dy) for p in trial]
+            contact = MaterialSupport(self.project, self.control).minimum(trial)
+            if contact is None or contact[0] >= 1-1e-9:
+                best, offset = trial, distance
+        return best
+
     def improve(self, pallet):
         groups = self._columns(pallet, protect_edges=True)
         if not groups:
@@ -192,19 +265,11 @@ class Balance:
                     changed = True
             rebuilt.extend(zip(coords, stacks))
 
-        def shift(moment, low, high, allowance):
-            # A rigid translation must keep the entire footprint on the deck.
-            inset = max(0, -allowance)
-            low, high = low-inset, high-inset
-            if low+high < -1e-8:
-                return 0.
-            return max(-low, min(high, -moment/volume))
-
-        deck = self.project.pallet
-        dx, dy = shift(mx, left, right, deck.max_overhang_mm), shift(my, front, back, deck.overhang_y)
+        margins = volume, left, front, right, back
+        dx, dy = self._translation(mx, my, *margins)
         if changed:
             old_x, old_y = initial
-            old_dx, old_dy = shift(old_x, left, right, deck.max_overhang_mm), shift(old_y, front, back, deck.overhang_y)
+            old_dx, old_dy = self._translation(old_x, old_y, *margins)
             previous = hypot(old_x/volume+old_dx, old_y/volume+old_dy)
             if hypot(mx/volume+dx, my/volume+dy) > previous+1e-7:
                 changed = False

@@ -76,6 +76,12 @@ def _aligned_surfaces(spaces, transpose, control):
     return [(y, x, b, a) for x, y, a, b in joined] if transpose else joined
 
 
+def _parallel_rows(project):
+    return (len(project.order) > 1 and project.optimization.layer_mode == "auto"
+            and all(row.bundle.mode == "rectangular" and not row.kit for row in project.order)
+            and len({row.bundle.bundle_height_mm for row in project.order}) == 1)
+
+
 def pack(project, *, control, template=()):
     by_group = {}
     remaining = []
@@ -118,6 +124,7 @@ def pack(project, *, control, template=()):
         if not layer and not control.stop_reason:
             from optimization.balance import Balance
             balance = Balance(subset, control)
+            parallel = _parallel_rows(subset)
             try:
                 previous = None
                 for n, pallet in enumerate(result):
@@ -128,6 +135,8 @@ def pack(project, *, control, template=()):
                         continue
                     previous = pallet
                     improved = balance.improve(pallet)
+                    if parallel:
+                        improved = balance.center_rows(improved)
                     if vertical:
                         improved = balance.spread_vertical(improved)
                     if not vertical or valid_columns(subset, improved):
@@ -218,8 +227,15 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
     strategies = ("volume", "grid", "height", "original")
     if len(quantities) == 1 and len(choices) == 2:
         strategies += ("straight", "turned")
+    parallel = _parallel_rows(project)
+    if parallel:
+        strategies += ("short_x", "short_y")
     for number, strategy in enumerate(strategies):
         options = choices
+        if strategy in ("short_x", "short_y"):
+            # A locally preferable orientation can leave too little depth
+            # for a complete row of the next product.
+            options = [c for c in choices if c[1] == c[2] or (c[1] < c[2]) == (strategy == "short_x")]
         if strategy in ("straight", "turned"):
             options = [c for c in choices if c[4] == (strategy == "turned")]
         remaining = quantities.copy()
@@ -253,6 +269,9 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
                 if auto or not current:
                     break
             score = (volume,) if auto else (-left, -len(pallets))
+            if parallel and not auto and not left and len(pallets) == 1:
+                # The inventory is identical. Prefer fewer full-height levels.
+                score += (-max(pos.z for pos in pallets[0]),)
             # Compare like loads only. A narrow tower or a redistributed tail
             # must not displace a full pallet just because its outline is smaller.
             if best is not None and (score < best_score or (score == best_score and deck_areas != best_decks)):
@@ -476,7 +495,7 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
         z = heappop(levels)
         available = choices if z == base or not deck_only else [c for c in choices if c[0] not in deck_only]
         spaces = tops.pop(z)
-        vertical = strategy in ("grid", "height")
+        vertical = strategy in ("grid", "height", "short_y")
         if strategy != "original":
             spaces = _surfaces(spaces, vertical, control)
         if strategy.startswith("bridge") and not any(priority or ()):

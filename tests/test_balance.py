@@ -98,3 +98,44 @@ def test_vertical_balancing_preserves_kit_ids_and_orientations():
     assert Counter(p.item for p in pallets[0]) == {0: 4, 1: 4}
     assert vertical(project, pallets[0])
     assert max(p.z for p in pallets[0]) == 100
+
+
+def test_mixed_rectangular_order_closes_gaps_and_centres_rows():
+    from models.mixed_manual import MixedLayer
+    from shapely import union_all
+
+    project = Project(order=[item(420, 286, 200, 360), item(360, 252, 200, 400)])
+    for row in project.order:
+        row.bundle.single_box_height_mm = 10
+        row.bundle.boxes_per_bundle = 20
+        row.set_boxes(row.quantity * 20)
+    control = SearchControl()
+    pallets, rest = pack(project, control=control)
+    assert rest == [0, 0] and len(pallets) == 12
+    assert Counter(pos.item for pallet in pallets for pos in pallet) == {0: 360, 1: 400}
+    assert Counter(pos.item for pos in pallets[7]) == {0: 32, 1: 32}
+    balance = Balance(project, control)
+    audit = MaterialSupport(project, control)
+    for pallet in pallets:
+        assert balance.metrics(pallet)[0] < 3
+        assert audit.minimum(pallet)[0] == pytest.approx(1)
+        assert not MixedLayer(project, pallet).warnings()
+        for z in {p.z for p in pallet}:
+            layer = union_all([audit.shape(p) for p in pallet if p.z == z])
+            assert layer.geom_type == "Polygon" and not layer.interiors
+
+
+@pytest.mark.parametrize("deck", [PalletSettings(), PalletSettings(840, 1220, 144, 1800, -20, -10)])
+def test_mixed_partial_order_centres_bridged_levels_inside_insets(deck):
+    from models.mixed_manual import MixedLayer
+
+    project = Project(pallet=deck, order=[item(420, 286, 200, 24), item(360, 252, 200, 32)])
+    control = SearchControl()
+    pallets, rest = pack(project, control=control)
+    assert rest == [0, 0] and len(pallets) == 1
+    load = pallets[0]
+    assert Counter(p.item for p in load) == {0: 24, 1: 32}
+    assert sorted(Counter(p.z for p in load).values()) == [8] * 7
+    assert Balance(project, control).metrics(load)[0] < 1
+    assert MaterialSupport(project, control).minimum(load)[0] == pytest.approx(1)
+    assert not MixedLayer(project, load).warnings()
