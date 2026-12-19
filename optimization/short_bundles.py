@@ -78,12 +78,12 @@ def assign(project, pallet, previous, checkpoint=continue_search):
             for i, p in enumerate(pallet)]
 
 
-def _rebuild(project, pallet, previous, control):
-    """Retry just this pallet with full bundles first and no surface above a short one."""
+def _rebuild(project, counts, previous, control, *, single=False):
+    """Place full bundles first and never create a surface above a short one."""
     from models.mixed_manual import MixedLayer
+    from optimization.balance import Balance
     from optimization.mixed import Placement, _fill, _packing_grid
 
-    counts = Counter(p.item for p in pallet)
     shorts = partials(project, counts, previous)
     deck = project.pallet
     base = deck.base_height_mm
@@ -98,6 +98,10 @@ def _rebuild(project, pallet, previous, control):
     for b, (_, boxes, _) in zip(sizes, kinds):
         values.extend((b.box_length_mm, b.box_width_mm, b.height_for(boxes)))
     root, floor, limit, choices, _, scale = _packing_grid(values)
+    if single:
+        volume = sum(a*b*h*kinds[j][2] for j, a, b, h, rotated in choices if not rotated)
+        if volume > root[2]*root[3]*(limit-floor):
+            return None
     terminal = {j for j, (_, boxes, _) in enumerate(kinds) if boxes}
     deck_only = {j for j, b in enumerate(sizes) if b.mode == "polygonal"}
     best = None
@@ -115,6 +119,8 @@ def _rebuild(project, pallet, previous, control):
                 i, boxes, _ = kinds[j]
                 current.append(Placement(i, x/scale, y/scale, z/scale, rotated, short_boxes=boxes))
                 remaining[j] -= 1
+            if single and any(remaining):
+                break
             placed = Counter(p.item for p in current)
             if not current or any(incomplete(groups, placed)):
                 break
@@ -123,6 +129,12 @@ def _rebuild(project, pallet, previous, control):
             dx = (deck.length_mm - (root[0]+right)/scale)/2
             dy = (deck.width_mm - (root[1]+back)/scale)/2
             current = [replace(p, x=p.x+dx, y=p.y+dy) for p in current]
+            if single:
+                centered = Balance(project, control).center_rows(current)
+                if centered != current:
+                    report = MixedLayer(project, centered).validate(checkpoint=control.checkpoint)
+                    if not report.errors:
+                        return [centered]
             if MixedLayer(project, current).validate(checkpoint=control.checkpoint).errors:
                 break
             trial.append(current)
@@ -153,7 +165,7 @@ def finish_group(project, pallets, rest, control, *, manual):
             if manual:
                 raise
             try:
-                repaired = _rebuild(project, pallet, previous, control)
+                repaired = _rebuild(project, Counter(p.item for p in pallet), previous, control)
             except SearchStopped:
                 if control.cancelled:
                     raise
@@ -166,9 +178,13 @@ def finish_group(project, pallets, rest, control, *, manual):
                 raise
             result.extend(repaired)
         previous.update(p.item for p in pallet)
-    if not manual and not any(rest) and not control.stop_reason:
+    if not manual and not control.stop_reason:
         try:
-            _merge_last_short(project, result, control)
+            if len(project.order) == 1 and not project.order[0].kit and not any(rest):
+                _merge_last_short(project, result, control)
+            elif (project.optimization.layer_mode == "auto"
+                  and all(row.bundle.mode == "rectangular" for row in project.order)):
+                _finish_rectangles(project, result, rest, previous, control)
         except SearchStopped:
             if control.cancelled:
                 raise
@@ -176,15 +192,42 @@ def finish_group(project, pallets, rest, control, *, manual):
     return result
 
 
+def _finish_rectangles(project, pallets, rest, placed, control):
+    """Retry a complete kit skipped at nominal height, then try combining the last two pallets."""
+    if any(rest):
+        # Only the last copy can gain space from a short bundle. Earlier copies
+        # would have full height and were already tried by the main search.
+        for units in requirements(project).values():
+            control.checkpoint()
+            if any(rest[i] < n for i, n in units.items()) or not partials(project, units, placed):
+                continue
+            trial = _rebuild(project, units, placed, control, single=True)
+            if trial:
+                pallets.extend(trial)
+                placed.update(units)
+                for i, n in units.items():
+                    rest[i] -= n
+
+    if len(pallets) < 2:
+        return
+    tail = pallets[-2:]
+    if not any(p.short_boxes for pallet in tail for p in pallet):
+        return
+    counts = Counter(p.item for pallet in tail for p in pallet)
+    trial = _rebuild(project, counts, placed - counts, control, single=True)
+    if trial:
+        pallets[-2:] = trial
+
+
 def _merge_last_short(project, pallets, control):
     """Try the unused headroom above an identical rectangular bundle."""
     from models.mixed_manual import MixedLayer
 
-    if len(project.order) != 1 or len(pallets) < 2 or len(pallets[-1]) != 1:
+    if len(pallets) < 2 or len(pallets[-1]) != 1:
         return
     row = project.order[0]
     boxes = pallets[-1][0].short_boxes
-    if not boxes or row.kit or row.bundle.mode != "rectangular":
+    if not boxes or row.bundle.mode != "rectangular":
         return
     previous = pallets[-2]
     deck = project.pallet

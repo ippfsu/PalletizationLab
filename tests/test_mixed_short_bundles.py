@@ -205,3 +205,102 @@ def test_last_short_uses_actual_headroom(limit, expected):
     sheets = list(mixed_pallets(project, pallets))
     assert sum(sheet.boxes for sheet in sheets) == 17
     assert sheets[-1].height_mm == (314 if expected == 1 else 214)
+
+
+@pytest.mark.parametrize("kit", [0, 1])
+def test_two_rows_at_exact_group_limit(kit):
+    project = example(kit=kit, equal=True)
+    project.pallet = PalletSettings(420, 340, 144, 500)
+    project.group_limits["1"] = PalletSettings(420, 340, 144, 314, -10, -20).limits()
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert pallet == [Placement(1, 10, 20, 144, False), Placement(0, 10, 20, 244, False, short_boxes=7)]
+    sheet, = mixed_pallets(project, [pallet])
+    load = mixed_load(project, pallet, control=SearchControl())
+    assert load.height_mm == sheet.height_mm == 314
+    assert load.boxes == sheet.boxes == 17
+
+    project.group_limits["1"] = replace(project.group_limits["1"], max_total_height_mm=313)
+    pallets, rest = pack(project, control=SearchControl())
+    if kit:
+        assert not pallets and rest == [1, 1]
+    else:
+        assert len(pallets) == 2 and rest == [0, 0]
+
+
+@pytest.mark.parametrize("kit", [0, 1])
+def test_two_short_tops_with_different_heights(kit, app):
+    project = example(kit=kit, equal=True)
+    project.pallet = PalletSettings(800, 300, 144, 314)
+    project.order[0].set_boxes(17)
+    project.order[1].set_boxes(13)
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert sorted((p.item, p.z, p.short_boxes) for p in pallet) == [
+        (0, 144, 0), (0, 244, 7), (1, 144, 0), (1, 244, 3)]
+    dialog = MixedDialog(project, pallet)
+    dialog.repeat.setChecked(False)
+    assert dialog.apply_button.isEnabled()
+    assert dialog.layer.positions() == pallet
+    dialog.close()
+    sheet, = mixed_pallets(project, [pallet])
+    assert (sheet.boxes, sheet.height_mm) == (30, 314)
+
+
+def test_short_kit_respects_ratio_and_leaves_excess_in_remainder():
+    project = example(kit=1, equal=True)
+    project.pallet.max_total_height_mm = 414
+    project.order[0].set_boxes(17)
+    project.order[0].per_kit = 2
+    project.order[1].set_boxes(20)
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0, 1]
+    assert Counter(p.item for p in pallet) == {0: 2, 1: 1}
+    assert (pallet[-1].item, pallet[-1].z, pallet[-1].short_boxes) == (0, 344, 7)
+    assert not MixedLayer(project, pallet).validate().errors
+
+
+def test_smaller_short_bundle_centred_on_full_kit_member():
+    project = example(kit=1)
+    project.pallet.max_total_height_mm = 314
+    project.order[0].set_boxes(10)
+    project.order[1].set_boxes(7)
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert pallet[-1] == Placement(1, 100, 75, 244, False, short_boxes=7)
+
+
+def test_merge_last_two_pallets_counts_earlier_kits_once():
+    project = example(kit=1, equal=True)
+    project.pallet = PalletSettings(800, 300, 144, 314)
+    project.order[0].set_boxes(27)
+    project.order[1].set_boxes(23)
+    (first, last), rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert Counter(p.item for p in first) == {0: 1, 1: 1}
+    assert all(not p.short_boxes for p in first)
+    assert sorted(p.short_boxes for p in last) == [0, 0, 3, 7]
+    assert [s.boxes for s in mixed_pallets(project, [first, last])] == [20, 30]
+
+
+def test_short_height_retry_preserves_template_vertical_mode_and_timeout():
+    project = example(equal=True)
+    project.pallet.max_total_height_mm = 314
+    pallets, rest = repeat_layer(project, [Piece(0, 0, item=1)], control=SearchControl())
+    assert len(pallets) == 2 and rest == [0, 0]
+    control = SearchControl(limit_seconds=0)
+    assert finish_group(project, pallets, rest, control, manual=False) == pallets
+    assert control.stop_reason and rest == [0, 0]
+    project.optimization.layer_mode = "vertical"
+    separate, rest = pack(project, control=SearchControl())
+    assert len(separate) == 2 and rest == [0, 0]
+
+
+def test_kit_with_two_short_tops_cannot_share_a_single_stack():
+    project = example(kit=1, equal=True)
+    project.order[1].set_boxes(3)
+    project.pallet.max_total_height_mm = 314
+    assert pack(project, control=SearchControl()) == ([], [1, 1])
+    project.pallet.max_total_height_mm = 344
+    with pytest.raises(ValueError, match="нет свободного места сверху"):
+        pack(project, control=SearchControl())
