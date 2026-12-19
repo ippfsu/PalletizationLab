@@ -87,6 +87,46 @@ def _contacts(zone, columns, width, depth):
                    and -1e-8 <= y <= ymax+1e-8), key=lambda pt: (pt[1], pt[0]))
 
 
+def complete_columns(project, fixed, counts, short_tops, control):
+    """Find missing kit footprints around fixed stacks in working-area coordinates."""
+    from models.mixed_manual import MixedLayer, Piece
+
+    p = project.pallet
+    dx, dy = p.max_overhang_mm, p.overhang_y
+    layer = MixedLayer(project, fixed)
+    columns = []
+    for piece in layer.placements:
+        control.checkpoint()
+        material = layer.profile(replace(piece, x_mm=piece.x_mm+dx, y_mm=piece.y_mm+dy))
+        mode = project.order[piece.item].bundle.mode
+        zone = material.envelope if mode == "dxf_bounds" else Polygon(material.exterior)
+        pose = Placement(piece.item, piece.x_mm+dx, piece.y_mm+dy, p.base_height_mm,
+                         piece.rotated, piece.half_turned, piece.flipped)
+        columns.append(Column(pose, zone, 1, material))
+
+    search = _Search(project, control)
+    added = []
+    try:
+        for i in sorted(counts, key=lambda i: search.volumes[i], reverse=True):
+            slots = search.capacity[i]
+            if not slots:
+                return None
+            # At most one column can use the space above the last full slot.
+            extra = (i in short_tops and project.order[i].bundle.mode != "polygonal" and
+                     round(p.base_height_mm + slots*search.heights[i] + short_tops[i][1], 9)
+                     <= p.max_total_height_mm)
+            for _ in range(max(1, (counts[i] - extra + slots - 1)//slots)):
+                col = search.place(i, columns, 0)
+                if col is None:
+                    return None
+                columns.append(col)
+                pose = col.pose
+                added.append(Piece(pose.x-dx, pose.y-dy, pose.rotated, i, pose.half_turned, pose.flipped))
+    except _BudgetReached:
+        return None
+    return added
+
+
 class _BudgetReached(Exception):
     pass
 

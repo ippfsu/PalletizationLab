@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from heapq import heapify, heappop, heappush
-from math import isfinite
+from math import ceil, isfinite
 
 from geometry.pallet_bounds import working_size
 from models.kits import requirements
@@ -231,10 +231,13 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
     if groups or template:
         short_tops = {}
         if template and not project.auto_quantity:
-            for i in {piece.item for piece in template}:
-                row = project.order[i]
+            manual = {piece.item for piece in template}
+            linked = {project.order[i].kit for i in manual} - {0}
+            for i, row in enumerate(project.order):
+                if i not in manual and row.kit not in linked:
+                    continue
                 boxes = row.box_quantity % row.bundle.boxes_per_bundle
-                if boxes and i not in later and i not in deck_only:
+                if boxes and i not in later:
                     short_tops[i] = boxes, row.bundle.height_for(boxes)
         return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,
                           quantities if available is None else available, control, template, deck_only,
@@ -389,6 +392,10 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
     total = sum(quantities)
     pallets = []
 
+    partial = {i for group in groups if manual.intersection(group) for i in group if i not in manual}
+    nested = bool(partial) and any(project.order[i].bundle.mode in ("polygonal", "polygonal_stack")
+                                   for i in manual | partial)
+
     def trial(reserved, extras=()):
         best = None
         best_score = None
@@ -411,11 +418,18 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 return None
             if not any(pending[c[0]] for c in automatic):
                 return current
+            fixed = current
+            if nested:
+                current = fixed.copy()
+            short_heights = {i: ceil(Decimal(str(round(height, 9)))*scale) for i, (_, height) in final_tops.items()
+                             if i in partial}
             for x, y, z, choice in _fill(root, base, limit, automatic, pending, False,
                                          strategy, control, priority=needed, surfaces=surfaces, deck_only=deck_only,
-                                         columns=not template and project.optimization.layer_mode == "vertical"):
+                                         columns=not template and project.optimization.layer_mode == "vertical",
+                                         short_heights=short_heights):
                 i, _, _, _, rotated = choice
-                current.append(Placement(i, x/scale, y/scale, z/scale, rotated))
+                boxes = final_tops[i][0] if i in short_heights and pending[i] == 1 else 0
+                current.append(Placement(i, x/scale, y/scale, z/scale, rotated, short_boxes=boxes))
                 pending[i] -= 1
                 needed[i] = max(0, needed[i]-1)
             if not any(needed):
@@ -428,6 +442,19 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                     best, best_score = current, score
                 if volume >= capacity:
                     break
+        # Bounding rectangles can conceal a free notch. Retry the required
+        # columns only, keeping every manual placement in pallet coordinates.
+        if best is None and nested and any(reserved[i] for i in partial):
+            from optimization.mixed_contours import complete_columns
+            missing = {i: n for i, n in enumerate(reserved) if n and i not in manual}
+            added = complete_columns(project, fixed, missing, final_tops, control)
+            if added:
+                pending = [missing.get(i, 0) for i in range(len(reserved))]
+                needed = pending.copy()
+                placed, _ = _columns(added, pending, needed, sizes, scale, root,
+                                     base, limit, control, deck_only, final_tops)
+                if not any(needed):
+                    return fixed + placed
         return best
 
     try:
@@ -437,14 +464,14 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             space = capacity
             current = []
             for group in groups:
-                # Fixed columns can nest and end below nominal height. In that
-                # case bound them by slots, leaving the volume bound to extras.
-                unit_volume = sum(volumes[i]*unit for i, unit in group.items()
-                                  if not short_tops or i not in manual)
+                # A partially specified kit is bounded by its fixed slots.
+                # Summing nominal volumes would count nested cutouts twice.
+                by_slots = not partial.isdisjoint(group) or (short_tops and not manual.isdisjoint(group))
+                unit_volume = 0 if by_slots else sum(volumes[i]*unit for i, unit in group.items())
                 bounds = [space//unit_volume] if unit_volume else []
                 for i, unit in group.items():
                     if i in manual:
-                        slots = stack_capacity[i] + int(i in short_tops)
+                        slots = stack_capacity[i] + int(i in short_tops and i not in deck_only)
                         bounds.append(slots//unit)
                     if not auto:
                         bounds.append(remaining[i]//unit)
@@ -490,10 +517,12 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
     return pallets, remaining
 
 
-def _choose(choices, remaining, auto, length, width, height, strategy, reserved=None):
+def _choose(choices, remaining, auto, length, width, height, strategy, reserved=None, short_heights=()):
     best = score = None
     for choice in choices:
         i, a, b, h, _ = choice
+        if short_heights and i in short_heights and remaining[i] == 1:
+            h = short_heights[i]
         if (not auto and not remaining[i]) or a > length or b > width or h > height:
             continue
         count = (length//a) * (width//b)
@@ -513,7 +542,7 @@ def _choose(choices, remaining, auto, length, width, height, strategy, reserved=
 
 
 def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None,
-          surfaces=None, deck_only=(), columns=False, terminal=()):
+          surfaces=None, deck_only=(), columns=False, terminal=(), short_heights=()):
     tops = {}
     for z, x, y, a, b in surfaces if surfaces is not None else [(base, *root)]:
         if z < limit:
@@ -534,7 +563,7 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
         while spaces:
             control.checkpoint()
             x, y, l, w = heappop(spaces)
-            choice = _choose(available, remaining, auto, l, w, limit-z, strategy, priority)
+            choice = _choose(available, remaining, auto, l, w, limit-z, strategy, priority, short_heights)
             if choice is None:
                 continue
             _, a, b, h, _ = choice
@@ -549,6 +578,10 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
                 heappush(spaces, (x+a, y, l-a, w if vertical else b))
             if w > b:
                 heappush(spaces, (x, y+b, a if vertical else l, w-b))
+            # The caller decrements the count after each yield. A final short
+            # bundle closes this footprint even when there is headroom.
+            if choice[0] in short_heights and not remaining[choice[0]]:
+                continue
             if not columns and choice[0] not in terminal and z+h < limit:
                 if z+h not in tops:
                     heappush(levels, z+h)
