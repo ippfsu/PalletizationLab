@@ -7,9 +7,10 @@ import numpy as np
 import shapely as sh
 from shapely import Polygon, STRtree, affinity, box, get_parts, prepare, union_all
 
+from geometry.manual_contact import first_contact
 from geometry.pallet_bounds import working_size
 from geometry.orientation import orient
-from optimization.rectangular import RectPlacement, optimize_rectangular
+from optimization.rectangular import RectPlacement, _half_turn_layer, optimize_rectangular
 from optimization.nfp import contacts
 from optimization.strips import Block, pack_strips
 from optimization.search_control import SearchControl, SearchStopped
@@ -248,6 +249,65 @@ def _footprint(items):
             (max(p.top for p in items) - min(p.y_mm for p in items)))
 
 
+def _close_groups(items, zone, control):
+    """Slide two separated groups together, also testing in-plane half-turns."""
+    envelope = box(min(p.x_mm for p in items), min(p.y_mm for p in items),
+                   max(p.right for p in items), max(p.top for p in items))
+    cache = {}
+
+    def profile(p):
+        key = (90*p.rotated + 180*p.half_turned, p.flipped)
+        if key not in cache:
+            cache[key] = orient(zone, *key)
+        return affinity.translate(cache[key], p.x_mm, p.y_mm)
+
+    for axis in (0, 1):
+        control.checkpoint()
+        spans = [(p.y_mm, p.top) if axis else (p.x_mm, p.right) for p in items]
+        order = sorted(range(len(items)), key=lambda i: spans[i][0])
+        # Prefer the widest empty strip, breaking ties near the middle.
+        edge = spans[order[0]][1]
+        cuts = []
+        for k, i in enumerate(order[1:], 1):
+            start, end = spans[i]
+            if start >= edge:
+                cuts.append((start-edge, -abs(2*k-len(items)), k))
+            edge = max(edge, end)
+        if not cuts:
+            continue
+        gap, _, split = max(cuts)
+        fixed = [items[i] for i in order[:split]]
+        moving = [items[i] for i in order[split:]]
+        dx, dy = (0, -1) if axis else (-1, 0)
+
+        def joined(left, right, distance):
+            result = list(items)
+            for i, p in zip(order, left):
+                result[i] = p
+            for i, p in zip(order[split:], right):
+                result[i] = replace(p, x_mm=p.x_mm+distance*dx, y_mm=p.y_mm+distance*dy)
+            return result
+
+        # A clear strip can always be removed. Bound the more expensive
+        # edge comparisons on dense DXF and large layers.
+        if gap > 1e-8:
+            yield joined(fixed, moving, gap)
+        if len(items) > 96 or len(zone.exterior.coords) > 180:
+            continue
+        moving_options = (moving, _half_turn_layer(moving))
+        for left in (fixed, _half_turn_layer(fixed)):
+            obstacles = [profile(p) for p in left]
+            for right in moving_options:
+                distance = float("inf")
+                for p in right:
+                    control.checkpoint()
+                    distance = min(distance, first_contact(profile(p), obstacles, envelope, dx, dy))
+                    if distance <= gap + 1e-8:
+                        break
+                if distance > gap + 1e-8:
+                    yield joined(left, right, distance)
+
+
 def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options):
     if not isinstance(geometry, Polygon) or not geometry.is_valid or geometry.area <= 0:
         raise ValueError("Для расчёта нужен корректный замкнутый DXF-контур.")
@@ -305,6 +365,20 @@ def optimize_polygonal(*, geometry, control=None, mirror_enabled=True, **options
                     if candidate:
                         previous = best if best is not baseline else None
                         best, compact = candidate, None
+        source = compact or best
+        if (source and source.bundles_per_layer >= 4
+                and source.footprint_area > len(source.placements)*zone.area + 1e-7):
+            control.progress(95, "Сближение групп по контуру")
+            for items in _close_groups(source.placements, zone, control):
+                current = compact or best
+                if _footprint(items) >= current.footprint_area - 1e-7:
+                    continue
+                candidate = _measure(replace(template, placements=items, name="Сближенные группы"),
+                                     geometry, limit, control)
+                if (candidate and candidate.max_overhang_mm <= current.max_overhang_mm + 1e-8
+                        and candidate.overhang_area_mm2 <= current.overhang_area_mm2 + 1e-7
+                        and candidate.minimum_support_percent >= current.minimum_support_percent - 1e-8):
+                    compact = candidate
     except SearchStopped:
         if control.cancelled:
             raise

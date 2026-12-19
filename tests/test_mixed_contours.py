@@ -443,3 +443,20 @@ def test_four_item_kit_fills_one_open_cutout(tmp_path, auto, reverse, strip):
     assert_full_mixed_deck(project, pallets)
     for pieces in MixedLayer(project, pallets[0]).groups.values():
         assert Counter(piece.item for piece in pieces) == expected
+
+
+@pytest.mark.parametrize("mirror, levels", [(True, 1), (False, 1), (False, 2)])
+def test_mixed_t_groups_close_central_space(tmp_path, mirror, levels):
+    row = profile(tmp_path/'t', [(0, 250), (0, 350), (350, 350), (350, 250),
+                                 (250, 250), (250, 0), (100, 0), (100, 250)], 8*levels)
+    row.bundle.mirror_enabled = mirror
+    project = Project(pallet=PalletSettings(1200, 800, 0, 100*levels), order=[row])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0] and len(pallets) == 1 and len(pallets[0]) == 8*levels
+    if levels > 1:
+        assert MaterialSupport(project, SearchControl()).minimum(pallets[0])[0] == pytest.approx(1)
+    layer = MixedLayer(project, pallets[0])
+    assert not layer.warnings()
+    parts = [layer.profile(p) for p in layer.placements]
+    assert union_all(parts).envelope.area <= 1200 * 600 + 1e-7
+    assert mirror or not any(p.flipped for p in pallets[0])

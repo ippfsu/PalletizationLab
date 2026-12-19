@@ -928,7 +928,7 @@ def compare_contours(project, pallets, rest, control):
         if not any(row.kit for row in project.order) and (not project.auto_quantity or len(project.order) == 1):
             for i, row in enumerate(project.order):
                 if (row.bundle.mode not in ("polygonal", "polygonal_stack")
-                        or not row.bundle.mirror_enabled or search.capacity[i] <= 0
+                        or search.capacity[i] <= 0
                         or (not project.auto_quantity and row.quantity < 2)):
                     continue
                 candidate = _dense_layers(search, i, best)

@@ -190,3 +190,35 @@ def test_compact_four_when_rectangular_grid_fits():
     best, baseline = solve(shape, 120, 156)
     assert best.total_bundles == baseline.total_bundles == 4
     assert best.footprint_area == 120 * 98 < baseline.footprint_area
+
+
+@pytest.mark.parametrize("vertical", [False, True])
+def test_t_groups_close_central_space_with_separate_insets(vertical):
+    shape = box(0, 250, 350, 350).union(box(100, 0, 250, 250))
+    w, h = (800, 1200) if vertical else (1200, 800)
+    best = optimize_polygonal(
+        geometry=shape, mirror_enabled=False, pallet_length_mm=w+20, pallet_width_mm=h+40,
+        max_overhang_mm=-10, width_overhang_mm=-20, base_height_mm=10,
+        max_total_height_mm=110, bundle_height_mm=100, boxes_per_bundle=5)[0]
+    assert best.total_bundles == 8
+    assert best.footprint_area <= 1200 * 600
+    assert not any(p.flipped for p in best.placements)
+    parts = [place_dxf_profile(shape, p, *best.display_offset()) for p in best.placements]
+    material = union_all(parts)
+    assert box(10, 20, w+10, h+20).covers(material)
+    assert material.area == pytest.approx(8 * shape.area)
+    assert material.envelope.centroid.equals(box(0, 0, w+20, h+40).centroid)
+
+
+def test_close_explicit_gap_between_two_groups_of_four():
+    from optimization.polygonal import _close_groups
+    from optimization.rectangular import RectPlacement
+
+    shape = box(0, 200, 300, 300).union(box(100, 0, 200, 200))
+    # Two 2 x 2 groups at opposite edges of a 1400 mm pallet.
+    items = [RectPlacement(x, y, 300, 300, False)
+             for x in (0, 300, 800, 1100) for y in (0, 300)]
+    joined = next(_close_groups(items, shape, SearchControl()))
+    assert [p.x_mm for p in joined] == [0, 0, 300, 300, 600, 600, 900, 900]
+    parts = [place_dxf_profile(shape, p, 0, 0) for p in joined]
+    assert union_all(parts).area == pytest.approx(8 * shape.area)
