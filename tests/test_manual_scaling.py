@@ -83,7 +83,10 @@ def check_editors():
         dialog.show()
         app.processEvents()
         assert dialog.width() <= 1092 and dialog.height() <= 550
-        assert dialog.editor_scroll.horizontalScrollBar().maximum() == 0
+        layout = dialog.editor_layout
+        assert dialog.editor_scroll.horizontalScrollBar().maximum() == 0, (
+            type(dialog).__name__, dialog.editor_scroll.viewport().width(),
+            [layout.itemAt(i).minimumSize().width() for i in range(layout.count())])
         assert dialog.devicePixelRatioF() == pytest.approx(float(os.environ["QT_SCALE_FACTOR"]))
         for field in (dialog.x_field, dialog.y_field, dialog.step):
             value = field.value()

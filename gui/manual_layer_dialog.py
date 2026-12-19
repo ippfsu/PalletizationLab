@@ -178,6 +178,7 @@ class ManualLayerDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Ручная укладка — вид сверху")
         self.setStyleSheet("""
+            QWidget { font-size: 13px; }
             QPushButton:disabled { background: #f0f2f5; color: #788493; border-color: #dce2e8; }
             QPushButton#applyLayout:enabled { background: #2367b1; color: white; }
             QLabel#layoutStatus { font-weight: 600; }
@@ -260,8 +261,13 @@ class ManualLayerDialog(QDialog):
             field.setDecimals(4)
             field.setRange(.0001 if field is self.step else -1e7, 1e7)
             field.setSuffix(" мм")
+            # A platform spin box hint can include space for extra digits and separators.
+            field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             coordinates.addWidget(QLabel(label))
-            coordinates.addWidget(field)
+            coordinates.addWidget(field, 1)
+            field.ensurePolished()
+            widest = field.textFromValue(-field.maximum()) + field.suffix()
+            field.setMinimumWidth(field.fontMetrics().horizontalAdvance(widest) + 48)
         self.step.setValue(1)
         self.step.setToolTip("Стрелки — один шаг, Ctrl + стрелки — десять шагов")
         self.move_button = QPushButton("Переместить")
