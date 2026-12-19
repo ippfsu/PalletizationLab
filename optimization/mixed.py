@@ -199,7 +199,7 @@ def _packing_grid(dimensions, template=()):
     return root, base, limit, choices, sizes, scale
 
 
-def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
+def _pack_group(project, *, control, template, available=None, extra_deck_only=(), later=()):
     p = project.pallet
     working_size(p.length_mm, p.width_mm, p.max_overhang_mm, p.overhang_y)
     if p.max_total_height_mm <= p.base_height_mm:
@@ -229,9 +229,16 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
     deck_only.update(extra_deck_only)
     groups = requirements(project)
     if groups or template:
+        short_tops = {}
+        if template and not project.auto_quantity:
+            for i in {piece.item for piece in template}:
+                row = project.order[i]
+                boxes = row.box_quantity % row.bundle.boxes_per_bundle
+                if boxes and not row.kit and i not in later and row.bundle.mode == "rectangular":
+                    short_tops[i] = boxes, row.bundle.height_for(boxes)
         return _pack_kits(project, groups, root, base, limit, choices, sizes, scale,
                           quantities if available is None else available, control, template, deck_only,
-                          single=available is not None)
+                          short_tops=short_tops, single=available is not None)
 
     auto = project.auto_quantity
     total = sum(quantities)
@@ -360,7 +367,8 @@ def _center_kit_load(project, items, control):
     return [replace(pos, x=pos.x+dx, y=pos.y+dy) for pos in items]
 
 
-def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template, deck_only, *, single=False):
+def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quantities, control, template, deck_only, *,
+               short_tops, single=False):
     """Commit a pallet only after a trial has placed every reserved kit member."""
     auto = project.auto_quantity
     remaining = quantities.copy()
@@ -395,7 +403,7 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
             for i in manual_loose:
                 pending[i] = stack_capacity[i] if auto else remaining[i]
             current, surfaces = _columns(template, pending, needed, sizes, scale, root,
-                                         base, limit, control, deck_only)
+                                         base, limit, control, deck_only, short_tops)
             if any(needed[i] for i in manual):
                 return None
             if not any(pending[c[0]] for c in automatic):
@@ -563,7 +571,7 @@ def _cover(surfaces, x, y, a, b, top, control):
     return result
 
 
-def _columns(template, pending, needed, sizes, scale, root, base, limit, control, deck_only):
+def _columns(template, pending, needed, sizes, scale, root, base, limit, control, deck_only, short_tops):
     """Keep the user's XY coordinates and orientation, even on a partial layer."""
     surfaces = [(base, *root)]
     current = []
@@ -577,14 +585,22 @@ def _columns(template, pending, needed, sizes, scale, root, base, limit, control
             i = piece.item
             h = sizes[3*i+2]
             z = base + level*h
-            if not pending[i] or (level and z+h > limit):
+            if not pending[i]:
+                continue
+            boxes = 0
+            if pending[i] == 1 and i in short_tops:
+                boxes, height = short_tops[i]
+                if round(z/scale + height, 9) > limit/scale:
+                    continue
+            elif level and z+h > limit:
                 continue
             current.append(Placement(i, piece.x_mm, piece.y_mm, z/scale, piece.rotated,
-                                     piece.half_turned, piece.flipped))
+                                     piece.half_turned, piece.flipped, short_boxes=boxes))
             pending[i] -= 1
             needed[i] = max(0, needed[i]-1)
-            tops[index] = z+h
-            if i not in deck_only:
+            # No automatic placement may use a short bundle as support.
+            tops[index] = limit if boxes else z+h
+            if not boxes and i not in deck_only:
                 following.append((index, piece))
         active = following
         level += 1
@@ -615,14 +631,18 @@ def repeat_current(project, pallets, number, template, *, control):
     if any(piece.item not in local for piece in template):
         raise ValueError("На одной паллете разрешена только одна группа.")
     reserved = Counter()
+    later = set()
     for n, pallet in enumerate(pallets, 1):
         control.checkpoint()
         if n != number:
             reserved.update(pos.item for pos in pallet)
+        if n > number:
+            later.update(local[pos.item] for pos in pallet if pos.item in local)
     subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
     available = [max(0, project.order[i].quantity-reserved[i]) for i in ids]
     layer = tuple(replace(piece, item=local[piece.item], short_boxes=0) for piece in template)
-    result, _ = _pack_group(search_heights(subset), control=control, template=layer, available=available)
+    result, _ = _pack_group(search_heights(subset), control=control, template=layer,
+                            available=available, later=later)
     control.checkpoint()
     if not result or not set(local[p.item] for p in template).issubset(pos.item for pos in result[0]):
         raise ValueError("Не хватает свободных пачек или полного комплекта для выбранного слоя. "

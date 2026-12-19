@@ -304,3 +304,62 @@ def test_kit_with_two_short_tops_cannot_share_a_single_stack():
     project.pallet.max_total_height_mm = 344
     with pytest.raises(ValueError, match="нет свободного места сверху"):
         pack(project, control=SearchControl())
+
+
+@pytest.mark.parametrize("limit, expected", [(313, 2), (314, 1)])
+def test_repeat_short_top_preserves_template_and_local_stock(limit, expected):
+    project = example()
+    project.order = project.order[:1]
+    project.order[0].set_boxes(17)
+    project.pallet = PalletSettings(350, 460, 144, limit, -10, -20)
+    template = [Piece(15, 25, True, half_turned=True)]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert len(pallets) == expected and rest == [0]
+    assert [p.short_boxes for pallet in pallets for p in pallet] == [0, 7]
+    for pallet in pallets:
+        assert all((p.x, p.y, p.rotated, p.half_turned) == (15, 25, True, True) for p in pallet)
+        assert not MixedLayer(project, pallet).validate().errors
+    local, _ = repeat_current(project, [[]], 1, template, control=SearchControl())
+    assert local == pallets[:1]
+    assert mixed_load(project, local[0], control=SearchControl()).boxes == (17 if limit == 314 else 10)
+
+
+def test_repeat_short_stays_on_last_pallet_with_stock_reserved():
+    project = example()
+    project.order = project.order[:1]
+    project.order[0].set_boxes(27)
+    project.pallet.max_total_height_mm = 314
+    template = [Piece(0, 0)]
+    full = Placement(0, 0, 0, 144, False)
+    first, _ = repeat_current(project, [[full], [full]], 1, template, control=SearchControl())
+    assert first == [[full], [full]]
+    last, _ = repeat_current(project, first, 2, template, control=SearchControl())
+    assert last == [[full], [full, replace(full, z=244, short_boxes=7)]]
+    assert repeat_layer(project, template, control=SearchControl()) == (last, [0])
+    assert [s.boxes for s in mixed_pallets(project, last)] == [10, 17]
+
+
+def test_repeat_two_rows_with_independent_short_tops(app):
+    project = example(equal=True)
+    project.pallet = PalletSettings(800, 300, 144, 314)
+    project.order[0].set_boxes(17)
+    project.order[1].set_boxes(13)
+    template = [Piece(400, 0), Piece(0, 0, item=1)]
+    (pallet,), rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0, 0]
+    assert [(p.x, p.z, p.short_boxes) for p in pallet] == [
+        (400, 144, 0), (0, 144, 0), (400, 244, 7), (0, 244, 3)]
+    dialog = MixedDialog(project, pallet)
+    dialog.repeat.setChecked(False)
+    assert dialog.apply_button.isEnabled() and dialog.layer.positions() == pallet
+    dialog.close()
+
+
+def test_automatic_extra_cannot_use_short_template_top():
+    project = example()
+    project.order[0].set_boxes(17)
+    project.pallet.max_total_height_mm = 444
+    (first, second), rest = repeat_layer(project, [Piece(0, 0)], control=SearchControl())
+    assert rest == [0, 0]
+    assert [(p.item, p.short_boxes) for p in first] == [(0, 0), (0, 7)]
+    assert len(second) == 1 and second[0].item == 1 and second[0].z == 144
