@@ -166,4 +166,41 @@ def finish_group(project, pallets, rest, control, *, manual):
                 raise
             result.extend(repaired)
         previous.update(p.item for p in pallet)
+    if not manual and not any(rest) and not control.stop_reason:
+        try:
+            _merge_last_short(project, result, control)
+        except SearchStopped:
+            if control.cancelled:
+                raise
+            # The original pallets already satisfy the top-only rule.
     return result
+
+
+def _merge_last_short(project, pallets, control):
+    """Try the unused headroom above an identical rectangular bundle."""
+    from models.mixed_manual import MixedLayer
+
+    if len(project.order) != 1 or len(pallets) < 2 or len(pallets[-1]) != 1:
+        return
+    row = project.order[0]
+    boxes = pallets[-1][0].short_boxes
+    if not boxes or row.kit or row.bundle.mode != "rectangular":
+        return
+    previous = pallets[-2]
+    deck = project.pallet
+    bundle = row.bundle
+    highest = max(p.z for p in previous)
+    z = round(highest + bundle.bundle_height_mm, 9)
+    if round(z + bundle.height_for(boxes), 9) > deck.max_total_height_mm:
+        return
+
+    def distance(p):
+        a, b = bundle.box_length_mm, bundle.box_width_mm
+        if p.rotated:
+            a, b = b, a
+        return (2*p.x + a - deck.length_mm)**2 + (2*p.y + b - deck.width_mm)**2
+
+    support = min((p for p in previous if p.z == highest), key=distance)
+    merged = previous + [replace(support, z=z, short_boxes=boxes)]
+    if not MixedLayer(project, merged).validate(checkpoint=control.checkpoint).errors:
+        pallets[-2:] = [merged]

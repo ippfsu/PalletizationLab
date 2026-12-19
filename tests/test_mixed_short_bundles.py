@@ -190,3 +190,18 @@ def test_local_repeat_from_empty_pallet_uses_actual_height(app):
     assert page.pallets[0][0].short_boxes == 7
     assert page.loads[0].height_mm == 214
     window.close()
+
+
+@pytest.mark.parametrize("limit, expected", [(313, 2), (314, 1), (344, 1)])
+def test_last_short_uses_actual_headroom(limit, expected):
+    project = example()
+    project.order = project.order[:1]
+    project.order[0].set_boxes(17)
+    project.pallet.max_total_height_mm = limit
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0] and len(pallets) == expected
+    assert [p.short_boxes for pallet in pallets for p in pallet] == [0, 7]
+    assert all(not MixedLayer(project, pallet).validate().errors for pallet in pallets)
+    sheets = list(mixed_pallets(project, pallets))
+    assert sum(sheet.boxes for sheet in sheets) == 17
+    assert sheets[-1].height_mm == (314 if expected == 1 else 214)
