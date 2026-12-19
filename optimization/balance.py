@@ -12,14 +12,14 @@ class Balance:
 
     def profile(self, pos):
         """Compatible columns have identical occupied shapes at every elevation."""
-        key = pos.item, pos.rotated, pos.half_turned, pos.flipped
+        key = pos.item, pos.rotated, pos.half_turned, pos.flipped, pos.short_boxes
         if key not in self.profiles:
             b = self.project.order[pos.item].bundle
             a, c = b.box_length_mm, b.box_width_mm
             if pos.rotated:
                 a, c = c, a
             if b.mode == "rectangular":
-                shape = key if self.project.optimization.layer_mode == "vertical" else (a, c)
+                shape = key[:4] if self.project.optimization.layer_mode == "vertical" else (a, c)
                 data = shape, a*c, a/2, c/2
             else:
                 from geometry.dxf_importer import import_dxf
@@ -27,8 +27,8 @@ class Balance:
                 shape = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index].geometry
                 shape = orient(shape, 90*pos.rotated + 180*pos.half_turned, pos.flipped)
                 centre = shape.centroid
-                data = key, shape.area, centre.x, centre.y
-            self.profiles[key] = (*data, a, c, b.bundle_height_mm)
+                data = key[:4], shape.area, centre.x, centre.y
+            self.profiles[key] = (*data, a, c, b.height_for(pos.short_boxes))
         return self.profiles[key]
 
     def _columns(self, pallet, *, protect_edges=False):

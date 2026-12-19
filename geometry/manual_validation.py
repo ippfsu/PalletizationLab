@@ -33,6 +33,7 @@ class Body:
     top: float
     material: object
     bounds_only: bool = False
+    short: bool = False
 
 
 def collision_zone(material, bounds_only=False):
@@ -67,6 +68,11 @@ def validate(bodies, envelope, base, limit, threshold, checkpoint=lambda: None):
             if j <= i:
                 continue
             other = bodies[j]
+            if body.short or other.short:
+                lower, upper = (body, other) if z < other.key[0] else (other, body)
+                if (lower.short and upper.key[0] > lower.key[0] + 1e-8 and
+                        lower.material.intersection(upper.material).area > 1e-8):
+                    report.add("Неполная пачка должна быть сверху без нагрузки", lower.key, upper.key)
             if z >= other.top - 1e-8 or other.key[0] >= body.top - 1e-8:
                 continue
             overlap = zones[i].intersection(zones[j])

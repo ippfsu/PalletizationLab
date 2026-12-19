@@ -15,9 +15,9 @@ from visualization.pallet_scene import mixed_color
 
 
 class MixedDialog(ManualLayerDialog):
-    def __init__(self, project, positions, parent=None, *, reserved=None):
+    def __init__(self, project, positions, parent=None, *, reserved=None, previous=None):
         self.reserved = reserved or Counter()
-        layer = MixedLayer(project, positions)
+        layer = MixedLayer(project, positions, previous=previous or Counter())
         # Resolve files before interactive edits so missing DXFs fail at open.
         for i in range(len(project.order)):
             layer.active_item = i
@@ -42,7 +42,7 @@ class MixedDialog(ManualLayerDialog):
         self.editor_layout.insertWidget(4, self.repeat_note)
         self.repeat.toggled.connect(self.limit_repeat)
         self.repeat_order.toggled.connect(self.update_note)
-        self.repeat.toggled.connect(self.update_note)
+        self.repeat.toggled.connect(self.update_levels)
         self.types = NoWheelComboBox()
         self.level = NoWheelComboBox()
         for combo in (self.types, self.level):
@@ -210,6 +210,9 @@ class MixedDialog(ManualLayerDialog):
         i = self.layer.placements[self.selected].item
         row = self.layer.project.order[i]
         text = f"Поз. {i+1} · {row.name} · " + text
+        short = self.layer.placements[self.selected].short_boxes
+        if short:
+            text += f" · Неполная пачка, {short} кор., {row.bundle.height_for(short):g} мм. Сверху не ставить."
         if not self.layer.project.auto_quantity and not self.repeat.isChecked():
             count = self.reserved[i] + sum(p.item == i for level in self.layer.groups.values() for p in level)
             boxes = row.boxes_for(count)

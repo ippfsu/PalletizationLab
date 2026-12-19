@@ -1,5 +1,5 @@
 """Bottom-up guillotine packing of rectangular bundle envelopes."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from heapq import heapify, heappop, heappush
 from math import isfinite
@@ -7,6 +7,7 @@ from math import isfinite
 from geometry.pallet_bounds import working_size
 from models.kits import requirements
 from optimization.search_control import SearchStopped
+from optimization.short_bundles import CoveredBundle, assign, finish_group, search_heights
 from optimization.bonding import improve_order, vertical as valid_columns
 
 
@@ -19,6 +20,7 @@ class Placement:
     rotated: bool
     half_turned: bool = False
     flipped: bool = False
+    short_boxes: int = field(default=0, repr=False)
 
 
 def _join(rectangles, vertical, control):
@@ -105,8 +107,9 @@ def pack(project, *, control, template=()):
         # Resolve equal scores independently of table order. Keep original IDs for display.
         ids = sorted(by_group[group], key=priority, reverse=True)
         local = {i: j for j, i in enumerate(ids)}
-        subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
-        layer = tuple(replace(p, item=local[p.item]) for p in template if p.item in local)
+        original = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
+        subset = search_heights(original)
+        layer = tuple(replace(p, item=local[p.item], short_boxes=0) for p in template if p.item in local)
         try:
             result, rest = _pack_group(subset, control=control, template=layer)
         except ValueError as exc:
@@ -147,6 +150,12 @@ def pack(project, *, control, template=()):
             except SearchStopped:
                 if control.cancelled:
                     raise
+        try:
+            result = finish_group(original, result, rest, control, manual=bool(layer))
+        except CoveredBundle as exc:
+            raise ValueError(f"Группа № {group}. {CoveredBundle(ids[exc.item])}") from exc
+        except ValueError as exc:
+            raise ValueError(f"Группа № {group}. {exc}") from exc
         for pallet in result:
             pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
         for i, qty in zip(ids, rest):
@@ -174,6 +183,22 @@ def footprint_area(project, pallets, control):
     return round(area, 6)
 
 
+def _packing_grid(dimensions, template=()):
+    # Common integer units keep contact edges exact, including decimal DXF sizes.
+    values = [Decimal(str(d)) for d in dimensions]
+    coords = [Decimal(str(v)) for piece in template for v in (piece.x_mm, piece.y_mm)]
+    scale = 10 ** max(0, -min(d.as_tuple().exponent for d in values + coords))
+    length, width, base, limit, mx, my, *sizes = [int(d * scale) for d in values]
+    root = (-mx, -my, length + 2*mx, width + 2*my)
+    choices = []
+    for i in range(len(sizes)//3):
+        a, b, h = sizes[3*i:3*i+3]
+        choices.append((i, a, b, h, False))
+        if a != b:
+            choices.append((i, b, a, h, True))
+    return root, base, limit, choices, sizes, scale
+
+
 def _pack_group(project, *, control, template, available=None, extra_deck_only=()):
     p = project.pallet
     working_size(p.length_mm, p.width_mm, p.max_overhang_mm, p.overhang_y)
@@ -199,19 +224,7 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
         dimensions.extend(xyz)
         quantities.append(row.quantity)
 
-    # Common integer units keep contact edges exact, including decimal DXF sizes.
-    values = [Decimal(str(d)) for d in dimensions]
-    coords = [Decimal(str(v)) for piece in template for v in (piece.x_mm, piece.y_mm)]
-    scale = 10 ** max(0, -min(d.as_tuple().exponent for d in values + coords))
-    length, width, base, limit, mx, my, *sizes = [int(d * scale) for d in values]
-    root = (-mx, -my, length + 2*mx, width + 2*my)
-    choices = []
-    for i in range(len(quantities)):
-        a, b, h = sizes[3*i:3*i+3]
-        choices.append((i, a, b, h, False))
-        if a != b:
-            choices.append((i, b, a, h, True))
-
+    root, base, limit, choices, sizes, scale = _packing_grid(dimensions, template)
     deck_only = {i for i, row in enumerate(project.order) if row.bundle.mode == "polygonal"}
     deck_only.update(extra_deck_only)
     groups = requirements(project)
@@ -483,7 +496,8 @@ def _choose(choices, remaining, auto, length, width, height, strategy, reserved=
     return best
 
 
-def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None, surfaces=None, deck_only=(), columns=False):
+def _fill(root, base, limit, choices, remaining, auto, strategy, control, priority=None,
+          surfaces=None, deck_only=(), columns=False, terminal=()):
     tops = {}
     for z, x, y, a, b in surfaces if surfaces is not None else [(base, *root)]:
         if z < limit:
@@ -519,7 +533,7 @@ def _fill(root, base, limit, choices, remaining, auto, strategy, control, priori
                 heappush(spaces, (x+a, y, l-a, w if vertical else b))
             if w > b:
                 heappush(spaces, (x, y+b, a if vertical else l, w-b))
-            if not columns and z+h < limit:
+            if not columns and choice[0] not in terminal and z+h < limit:
                 if z+h not in tops:
                     heappush(levels, z+h)
                     tops[z+h] = []
@@ -607,12 +621,16 @@ def repeat_current(project, pallets, number, template, *, control):
             reserved.update(pos.item for pos in pallet)
     subset = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
     available = [max(0, project.order[i].quantity-reserved[i]) for i in ids]
-    layer = tuple(replace(piece, item=local[piece.item]) for piece in template)
-    result, _ = _pack_group(subset, control=control, template=layer, available=available)
+    layer = tuple(replace(piece, item=local[piece.item], short_boxes=0) for piece in template)
+    result, _ = _pack_group(search_heights(subset), control=control, template=layer, available=available)
     control.checkpoint()
     if not result or not set(local[p.item] for p in template).issubset(pos.item for pos in result[0]):
         raise ValueError("Не хватает свободных пачек или полного комплекта для выбранного слоя. "
                          "Прежняя раскладка сохранена.")
     updated = list(pallets)
     updated[number-1] = [replace(pos, item=ids[pos.item]) for pos in result[0]]
+    previous = Counter()
+    for i, pallet in enumerate(updated):
+        updated[i] = assign(project, pallet, previous, control.checkpoint)
+        previous.update(pos.item for pos in pallet)
     return updated, None

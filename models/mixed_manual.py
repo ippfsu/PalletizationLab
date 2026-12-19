@@ -1,5 +1,5 @@
 """Editable levels for a single mixed pallet, in pallet coordinates."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from shapely import affinity, box
 
@@ -10,6 +10,7 @@ from geometry.orientation import orient
 from geometry.dxf_importer import import_dxf
 from models.manual_layer import PlanPosition
 from optimization.mixed import Placement
+from optimization.short_bundles import CoveredBundle, assign
 
 
 @dataclass(frozen=True)
@@ -17,10 +18,12 @@ class Piece(PlanPosition):
     item: int = 0
     half_turned: bool = False
     flipped: bool = False
+    short_boxes: int = 0
 
 
 class MixedLayer:
-    def __init__(self, project, positions):
+    def __init__(self, project, positions, *, previous=None):
+        self.previous = previous
         p = project.pallet
         self.project = project
         self.pallet = box(0, 0, p.length_mm, p.width_mm)
@@ -31,7 +34,7 @@ class MixedLayer:
         self.shapes = {}
         for pos in positions:
             self.groups.setdefault(pos.z, []).append(Piece(pos.x, pos.y, pos.rotated, pos.item,
-                                                          pos.half_turned, pos.flipped))
+                                                          pos.half_turned, pos.flipped, pos.short_boxes))
 
     def deck(self):
         item = next((level[0].item for level in self.groups.values() if level), self.active_item)
@@ -61,11 +64,11 @@ class MixedLayer:
 
     def positions(self):
         return [Placement(piece.item, piece.x_mm, piece.y_mm, z, piece.rotated,
-                          piece.half_turned, piece.flipped)
+                          piece.half_turned, piece.flipped, piece.short_boxes)
                 for z in sorted(self.groups) for piece in self.groups[z]]
 
     def top(self, z, piece):
-        return round(z + self.project.order[piece.item].bundle.bundle_height_mm, 9)
+        return round(z + self.project.order[piece.item].bundle.height_for(piece.short_boxes), 9)
 
     def levels(self):
         heights = {self.project.pallet.base_height_mm, self.z}
@@ -102,6 +105,17 @@ class MixedLayer:
         pallet = self.deck()
         base = pallet.base_height_mm
         levels = {self.z: self.placements} if repeat else self.groups
+        blocked = None
+        if not repeat and self.previous is not None:
+            try:
+                marked = iter(assign(self.project, self.positions(), self.previous, checkpoint))
+                for z in sorted(self.groups):
+                    for i, piece in enumerate(self.groups[z]):
+                        boxes = next(marked).short_boxes
+                        if boxes != piece.short_boxes:
+                            self.groups[z][i] = replace(piece, short_boxes=boxes)
+            except CoveredBundle as exc:
+                blocked = exc
         bodies = []
         for z, pieces in levels.items():
             for i, piece in enumerate(pieces):
@@ -109,9 +123,12 @@ class MixedLayer:
                 bundle = self.project.order[piece.item].bundle
                 bottom = base if repeat else z
                 bodies.append(Body((bottom, i), self.top(bottom, piece), self.profile(piece),
-                                   bundle.mode == "dxf_bounds"))
+                                   bundle.mode == "dxf_bounds", bool(piece.short_boxes)))
         report = validate(bodies, self.envelope, base, pallet.max_total_height_mm,
                         self.project.optimization.minimum_support_percent, checkpoint)
+        if blocked:
+            report.add(str(blocked), *((z, i) for z, group in levels.items()
+                                       for i, piece in enumerate(group) if piece.item == blocked.item))
         for z, group in levels.items():
             for i, piece in enumerate(group):
                 if piece.flipped and not self.project.order[piece.item].bundle.mirror_enabled:

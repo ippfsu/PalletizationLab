@@ -60,6 +60,8 @@ def _picture(scene):
 
 
 def selected_mixed_data(page):
+    if page.blocked:
+        raise ValueError(page.blocked)
     project = page.window.project
     scene = page.view.full_scene
     if not page.pallets or scene is None or inputs(project, mixed=True) != page.input_key:
@@ -73,6 +75,7 @@ def selected_mixed_data(page):
 def check_mixed(page, data, scene):
     number = data.number
     if (data.boxes != page.loads[number-1].boxes or len(data.positions) != scene.bundle_count
+            or abs(data.height_mm - page.loads[number-1].height_mm) > 1e-7
             or data.levels != scene.elevations):
         raise ValueError("Состав не совпадает с расчётом. Пересчитайте сборный груз.")
 

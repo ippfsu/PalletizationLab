@@ -47,7 +47,10 @@ def test_mixed_report_counts_short_bundle_once_and_snapshots_values():
     row.set_boxes(27)
     project = Project(order=[row])
     p = Placement(0, 12, 34, 144, False, True, True)
-    a, b = mixed_pallets(project, [[p], [p]])
+    with pytest.raises(ValueError, match="место неполной"):
+        list(mixed_pallets(project, [[p], [p]]))
+    a, b = mixed_pallets(project, [[p], [replace(p, short_boxes=7)]])
+    assert (a.positions[0].height_mm, b.positions[0].height_mm) == (200, 70)
     row.name = "Другая позиция"
     assert (a.boxes, b.boxes, b.number) == (20, 7, 2)
     assert b.parts[0].name == "Короб"

@@ -23,6 +23,8 @@ def composition(data):
         if full:
             yield (f"{part.item+1:02d}", name, size, part.per_bundle, full, full*part.per_bundle)
         if short:
+            height = part.height_mm * short / part.per_bundle
+            size = " × ".join(map(mm, (part.length_mm, part.width_mm, height)))
             yield (f"{part.item+1:02d}", name + " · неполная", size, short, 1, short)
     yield ("", "Итого на паллете", "", "", len(data.positions), data.boxes)
 
@@ -45,7 +47,7 @@ def mixed_card(data, picture, *, level=1, group=1, copies=1, warning="", sheet=S
     footer = f"{date.today():%d.%m.%Y}   ·   Размеры в мм   ·   Передний край внизу\n"
     footer += legend(view.layers[z])
     if any(part.short_boxes for part in data.parts):
-        footer += "\nНеполная пачка учтена по числу коробок. На схеме и в размерах сохранена расчётная высота полной пачки."
+        footer += "\nШтриховка — неполная пачка. Сверху ничего не ставить."
     if warning:
         footer += "\nВнимание! " + warning
     colors = {f"{p.item+1:02d}": QColor(mixed_color(p.item)).lighter(125) for p in data.parts}

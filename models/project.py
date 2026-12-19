@@ -45,7 +45,10 @@ class BundleSettings:
 
     @property
     def bundle_height_mm(self) -> float:
-        return self.single_box_height_mm * self.boxes_per_bundle
+        return self.height_for()
+
+    def height_for(self, short_boxes=0):
+        return self.single_box_height_mm * (short_boxes or self.boxes_per_bundle)
 
 
 @dataclass

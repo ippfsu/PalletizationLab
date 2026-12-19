@@ -243,7 +243,7 @@ def test_add_from_pallet_and_short_bundle_on_second_pallet(app):
     wait_for_calculation(window)
     loads = window.truck_page.order_loads
     assert [p.boxes for p in loads] == [1280, 7, 20]
-    assert loads[1].height_mm == loads[2].height_mm == 344
+    assert (loads[1].height_mm, loads[2].height_mm) == (214, 344)
     assert page.table.item(0, 11).text() == "1287"
     window.truck_page.calculate.click()
     wait_for_calculation(window)
@@ -340,7 +340,8 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     other.open_project()
     wait_for_calculation(other)
     restored = other.mixed_page
-    assert restored.pallets == pallets
+    assert restored.pallets == [pallets[0], [Placement(0, 77.5, 120, 144, True, True, True, 7)]]
+    assert restored.view.full_scene.batches[0].size[-1] == 70
     assert restored.contacts == contacts and restored.template == template
     assert restored.selector.value() == 2 and restored.view.layer_selector.value() == 1
     assert restored.table.item(0, 11).text() == "1287"
@@ -654,6 +655,7 @@ def test_mixed_card_selected_level_names_and_quantities(app, monkeypatch, tmp_pa
     doc = selected_mixed_card(page)
     rows = [r.cells for sheet in doc.pages for r in sheet.rows]
     assert [r[-1] for r in rows] == ["120", "180", "13", "313"]
+    assert rows[2][2].endswith("130")
     assert rows[-1][-2] == "13" and rows[2][1] == "Вкладыш · неполная"
     assert len(doc.pages) == 1
     path = tmp_path / "Карта.png"

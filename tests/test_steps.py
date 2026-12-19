@@ -21,13 +21,16 @@ def test_short_bundle_cannot_carry_next_step():
     data, project = sample()
     part, other = data.parts
     data = replace(data, parts=(replace(part, boxes=7), other))
-    with pytest.raises(ValueError, match="без нагрузки"):
+    with pytest.raises(ValueError, match="места неполных"):
         installation(data, project)
-    extra = replace(data.positions[0], x=200)
+    short = replace(data.positions[0], height_mm=70)
+    with pytest.raises(ValueError, match="без нагрузки"):
+        installation(replace(data, positions=(short, data.positions[1])), project)
+    extra = replace(short, x=200)
     data = replace(data, parts=(replace(part, boxes=17, bundles=2), other),
                    positions=data.positions+(extra,))
     assert [p.height_mm for p in installation(data, project).positions] == [100, 100, 70]
-    assert data.positions[-1].height_mm == 100
+    assert installation(data, project) is data
 
 
 def test_closed_hole_and_open_recess():

@@ -1,0 +1,192 @@
+from collections import Counter
+from dataclasses import astuple, replace
+
+import pytest
+
+from gui.mixed_manual import MixedDialog
+from models.mixed_manual import MixedLayer, Piece
+from models.project import BundleSettings, OrderItem, PalletSettings, Project
+from optimization.mixed import Placement, pack, repeat_current, repeat_layer
+from optimization.search_control import SearchControl
+from optimization.short_bundles import CoveredBundle, assign, finish_group
+from optimization.truck import mixed_load
+from reports.data import mixed_pallets
+from reports.steps import installation, step_documents
+from storage.results import inputs, read_mixed, seal
+from tests.test_defaults_export import app
+from tests.test_mixed_contours import profile
+from visualization.pallet_scene import mixed_scene
+
+
+def example(*, kit=0, equal=False):
+    a = OrderItem("А", 1, BundleSettings("rectangular", 400, 300, 10, 10), kit=kit)
+    a.set_boxes(7)
+    b = OrderItem("Б", 1, replace(a.bundle) if equal else
+                  BundleSettings("rectangular", 200, 150, 10, 10), kit=kit)
+    return Project(pallet=PalletSettings(400, 300, 144, 344), order=[a, b])
+
+
+def test_covered_short_repacked_before_export(app):
+    project = example()
+    control = SearchControl()
+    pallets, rest = pack(project, control=control)
+    assert rest == [0, 0] and len(pallets) == 2
+    data = list(mixed_pallets(project, pallets))
+    assert sorted((d.boxes, d.height_mm) for d in data) == [(7, 214), (10, 244)]
+    for pallet, sheet in zip(pallets, data):
+        assert len(pallet) == 1 and len(step_documents(sheet, project)) == 1
+        load = mixed_load(project, pallet, control=control)
+        scene = mixed_scene(project, pallet, control=control)
+        assert load.height_mm == sheet.height_mm == 144 + scene.batches[0].size[2]
+        assert load.boxes == sheet.boxes
+
+
+def test_reverse_stack_for_whole_kit_and_reject_impossible_kit():
+    project = example(kit=1, equal=True)
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert [(p.item, p.z, p.short_boxes) for p in pallet] == [(1, 144, 0), (0, 244, 7)]
+    data, = mixed_pallets(project, [pallet])
+    assert installation(data, project).height_mm == 314
+    impossible = example(kit=1)
+    impossible.order.reverse()
+    with pytest.raises(ValueError, match="позиции № 2"):
+        pack(impossible, control=SearchControl())
+
+
+def test_each_exact_row_has_its_own_top_and_auto_uses_full_bundles():
+    project = example(equal=True)
+    project.pallet.length_mm = 800
+    project.order[0].set_boxes(17)
+    project.order[1].set_boxes(13)
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0, 0]
+    assert sorted((p.item, p.short_boxes) for p in pallet if p.short_boxes) == [(0, 7), (1, 3)]
+    data, = mixed_pallets(project, [pallet])
+    assert installation(data, project).boxes == 30
+    project.auto_quantity = True
+    (pallet,), _ = pack(project, control=SearchControl())
+    assert len(pallet) == 4 and all(not p.short_boxes for p in pallet)
+
+
+def test_partial_is_last_across_pallets_and_template_repetitions():
+    project = example()
+    project.order = project.order[:1]
+    project.order[0].set_boxes(27)
+    template = [Piece(0, 0, short_boxes=7)]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0] and [[p.short_boxes for p in deck] for deck in pallets] == [[0, 0], [7]]
+    updated, _ = repeat_current(project, pallets, 2, template, control=SearchControl())
+    assert updated == pallets
+    assert assign(project, pallets[1], Counter({0: 1}))[0].short_boxes == 0
+
+
+def test_manual_forbids_even_a_bridge_above_short_and_allows_neighbour(app):
+    project = example()
+    project.pallet.length_mm = 800
+    project.order[1].quantity = 2
+    project.optimization.minimum_support_percent = 50
+    positions = [Placement(0, 0, 0, 144, False), Placement(1, 400, 0, 144, False),
+                 Placement(1, 300, 0, 244, False)]
+    dialog = MixedDialog(project, positions)
+    dialog.repeat.setChecked(False)
+    assert not dialog.apply_button.isEnabled()
+    assert "неполной пачки" in dialog.report.message()
+    dialog.layer.groups[244][0] = Piece(400, 0, item=1)
+    dialog.update_note()
+    assert dialog.apply_button.isEnabled()
+    assert dialog.layer.positions()[0].short_boxes == 7
+    assert dialog.layer.top(144, dialog.layer.placements[0]) == 214
+    dialog.close()
+
+
+def test_notch_in_dxf_is_not_material(tmp_path):
+    a = profile(tmp_path/'angle', [(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
+    a.bundle.boxes_per_bundle = 10
+    a.bundle.single_box_height_mm = 10
+    a.set_boxes(7)
+    b = OrderItem("Б", 2, BundleSettings("rectangular", 60, 60, 10, 10))
+    project = Project(pallet=PalletSettings(100, 100, 0, 200), order=[a, b])
+    pallet = [Placement(0, 0, 0, 0, False), Placement(1, 40, 40, 0, False),
+              Placement(1, 40, 40, 100, False)]
+    marked = assign(project, pallet, Counter())
+    assert marked[0].short_boxes == 7 and not MixedLayer(project, marked).warnings()
+    with pytest.raises(CoveredBundle):
+        assign(project, [*marked[:2], replace(marked[2], x=39)], Counter())
+
+
+def test_legacy_positions_migrate_without_changing_coordinates():
+    project = example(equal=True)
+    old = [Placement(1, 0, 0, 144, False), Placement(0, 0, 0, 244, False)]
+    project.results["mixed"] = seal(inputs(project, mixed=True), {
+        "pallets": [[astuple(p)[:7] for p in old]], "contacts": [None], "template": [], "number": 1})
+    (pallet,), *_ = read_mixed(project)
+    assert assign(project, pallet, Counter()) == [old[0], replace(old[1], short_boxes=7)]
+
+
+def test_timeout_preserves_valid_results_and_returns_unsafe_pallet_to_remainder():
+    project = example()
+    control = SearchControl(limit_seconds=0)
+    a, b = Placement(0, 0, 0, 144, False), Placement(1, 0, 0, 244, False)
+    rest = [0, 0]
+    assert finish_group(project, [[a, b]], rest, control, manual=False) == []
+    assert rest == [1, 1]
+    assert finish_group(project, [[a]], [0, 1], control, manual=False)[0][0].short_boxes == 7
+
+
+def test_legacy_covered_pallet_opens_for_review_until_recalculated(app):
+    from gui.pallet_export import selected_mixed_data
+    from main import MainWindow
+    from tests.test_manual_workspace import wait_for_calculation
+
+    window = MainWindow()
+    window.project.order = example().order
+    page = window.mixed_page
+    page.load()
+    project = window.project
+    original = [Placement(0, 0, 0, 144, False), Placement(1, 0, 0, 244, False)]
+    project.results["mixed"] = seal(inputs(project, mixed=True), {
+        "pallets": [[astuple(p)[:7] for p in original]], "contacts": [None], "template": [],
+        "number": 1, "layer": 0, "reason": ""})
+    page.restore()
+    wait_for_calculation(window)
+    assert page.pallets == [original] and "Только просмотр" in page.info.text()
+    assert not page.export_steps.isEnabled() and not page.export_card.isEnabled()
+    assert not window.truck_page.mixed_source
+    with pytest.raises(ValueError, match="Пересчитайте|пересчитайте"):
+        selected_mixed_data(page)
+    page.calculate()
+    wait_for_calculation(window)
+    assert not page.blocked and page.export_steps.isEnabled()
+    assert selected_mixed_data(page).boxes == 17 and window.truck_page.mixed_source
+    window.close()
+
+
+def test_only_short_bundle_fits_exact_height_and_separate_insets():
+    project = example()
+    project.order = project.order[:1]
+    project.pallet = PalletSettings(420, 340, 144, 214, -10, -20)
+    (pallet,), rest = pack(project, control=SearchControl())
+    assert rest == [0] and pallet == [Placement(0, 10, 20, 144, False, short_boxes=7)]
+    assert project.order[0].bundle.boxes_per_bundle == 10
+    assert installation(next(mixed_pallets(project, [pallet])), project).height_mm == 214
+    project.pallet.max_total_height_mm = 213
+    assert pack(project, control=SearchControl()) == ([], [1])
+
+
+def test_local_repeat_from_empty_pallet_uses_actual_height(app):
+    from functools import partial
+    from main import MainWindow
+    from tests.test_manual_workspace import wait_for_calculation
+
+    window = MainWindow()
+    window.project.order = example().order[:1]
+    page = window.mixed_page
+    page.load()
+    project = window.project
+    calculate = partial(repeat_current, project, [[]], 1, [Piece(0, 0)])
+    page.run_layout(project, calculate, local_edit=True)
+    wait_for_calculation(window)
+    assert page.pallets[0][0].short_boxes == 7
+    assert page.loads[0].height_mm == 214
+    window.close()

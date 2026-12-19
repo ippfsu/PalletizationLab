@@ -116,15 +116,15 @@ def mixed_scene(project, placements, *, control):
     for n, pos in enumerate(placements):
         if n % 256 == 0:
             control.checkpoint()
-        groups.setdefault((pos.item, pos.rotated, pos.half_turned, pos.flipped), []).append((pos.x, pos.y, pos.z))
+        groups.setdefault((pos.item, pos.rotated, pos.half_turned, pos.flipped, pos.short_boxes), []).append((pos.x, pos.y, pos.z))
     batches = []
-    for n, ((i, rotated, half_turned, flipped), points) in enumerate(groups.items()):
+    for n, ((i, rotated, half_turned, flipped, short), points) in enumerate(groups.items()):
         control.progress(n*100//len(groups), "Подготовка смешанного груза")
         b = project.order[i].bundle
         xy = b.box_length_mm, b.box_width_mm
         origins = np.asarray(sorted(points, key=lambda pt: pt[2]), dtype=float)
         if b.mode == "rectangular":
-            size = (*(xy[::-1] if rotated else xy), b.bundle_height_mm)
+            size = (*(xy[::-1] if rotated else xy), b.height_for(short))
             batch = BundleInstances(origins, size=size, color=mixed_color(i))
         else:
             candidate = import_dxf(b.dxf_source).candidates[b.dxf_candidate_index]
@@ -132,7 +132,7 @@ def mixed_scene(project, placements, *, control):
                 raise ValueError(f"Изменились габариты DXF для {project.order[i].name}")
             shape = orient(candidate.geometry, 90 * rotated + 180 * half_turned, flipped)
             mesh = polygon_prism_mesh_data(shape, 0,
-                                           b.bundle_height_mm, checkpoint=control.checkpoint)
+                                           b.height_for(short), checkpoint=control.checkpoint)
             batch = BundleInstances(origins, mesh=mesh, color=mixed_color(i))
         batches.append(batch)
     levels = tuple(sorted({pos.z for pos in placements}))

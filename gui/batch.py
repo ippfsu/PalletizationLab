@@ -48,6 +48,8 @@ def groups(window, options):
     project = window.project
     if options.mixed:
         page = window.mixed_page
+        if page.blocked:
+            raise ValueError(page.blocked)
         if not page.pallets or inputs(project, mixed=True) != page.input_key:
             raise ValueError("Пересчитайте сборный груз.")
         # The selector groups only adjacent identical placements with equal box counts.

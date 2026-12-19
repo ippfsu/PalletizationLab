@@ -1,10 +1,10 @@
 """Top-down insertion in ascending order of bottom elevation."""
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 
 from PySide6.QtGui import QColor
-from shapely import STRtree, affinity, box
+from shapely import affinity, box
 
 from geometry.manual_validation import Body, validate
 from geometry.orientation import orient
@@ -29,11 +29,10 @@ def installation(data, project):
     if min(length+2*gap, width+2*gap_y) <= 0 or not data.positions:
         raise ValueError("Нет места для укладки.")
     parts = {p.item: p for p in data.parts}
-    poses = list(data.positions)
     bodies, shapes = [], {}
-    indices = defaultdict(list)
+    reduced = Counter()
     levels = Counter()
-    for i, pos in enumerate(poses):
+    for pos in data.positions:
         part = parts[pos.item]
         bundle = project.order[pos.item].bundle
         if pos.flipped and (bundle.mode == "rectangular" or not bundle.mirror_enabled):
@@ -49,33 +48,22 @@ def installation(data, project):
         material = affinity.translate(shapes[key], pos.x, pos.y)
         if abs(pos.z-base) <= 1e-8 and material.intersection(deck).area <= 1e-8:
             raise ValueError(f"Нет опоры на основание у позиции {pos.item+1}.")
+        short = pos.height_mm < part.height_mm
+        if short:
+            reduced[pos.item] += 1
+            if abs(pos.height_mm - part.height_mm * part.short_boxes / part.per_bundle) > 1e-7:
+                raise ValueError(f"Неверная высота неполной пачки позиции № {pos.item+1}.")
         bodies.append(Body((pos.z, levels[pos.z]), pos.z+pos.height_mm, material,
-                           bundle.mode == "dxf_bounds"))
+                           bundle.mode == "dxf_bounds", short))
         levels[pos.z] += 1
-        indices[pos.item].append(i)
 
-    # Mixed results store totals only. Never shorten a load-bearing bundle.
-    tree = STRtree([b.material for b in bodies])
-    for part in data.parts:
-        if not part.short_boxes:
-            continue
-        for i in sorted(indices[part.item], key=lambda j: poses[j].z, reverse=True):
-            body = bodies[i]
-            if any(abs(poses[j].z-body.top) <= 1e-8 and
-                   body.material.intersection(bodies[j].material).area > 0
-                   for j in tree.query(body.material)):
-                continue
-            height = part.height_mm * part.short_boxes / part.per_bundle
-            poses[i] = replace(poses[i], height_mm=height)
-            body.top = poses[i].z + height
-            break
-        else:
-            raise ValueError(f"Нет места без нагрузки сверху для неполной пачки позиции {part.item+1}.")
+    if reduced != Counter(part.item for part in data.parts if part.short_boxes):
+        raise ValueError("Проверьте места неполных пачек. Пересчитайте заказ.")
     report = validate(bodies, box(-gap, -gap_y, length+gap, width+gap_y), base,
                       data.height_limit_mm or project.pallet.max_total_height_mm, project.optimization.minimum_support_percent)
     if report.errors:
         raise ValueError(report.message())
-    return replace(data, positions=tuple(poses))
+    return data
 
 
 def _groups(view, levels):
@@ -174,7 +162,7 @@ def step_documents(data, project, *, copies=1, sheet=Sheet()):
             subtitle += f"\nСерым показаны пачки, уложенные до шага {steps[0]}."
         footer = f"{date.today():%d.%m.%Y}   ·   Передний край внизу   ·   Размеры в мм\n" + legend(layer)
         if short:
-            footer += "\nШтриховка — выбранное место неполной пачки."
+            footer += "\nШтриховка — неполная пачка. Сверху ничего не ставить."
         footer += "\nПроверена геометрия укладки. Прочность и устойчивость требуют отдельной проверки." + warning
         doc = Document(f"{label} из {len(levels)}   /   {pallet}", subtitle,
                        [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),

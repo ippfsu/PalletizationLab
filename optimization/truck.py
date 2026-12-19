@@ -154,7 +154,7 @@ def mixed_load(project, placements, *, control, prior_counts=None):
             a, c = c, a
         left, front = min(left, pos.x), min(front, pos.y)
         right, back = max(right, pos.x+a), max(back, pos.y+c)
-        top = max(top, pos.z+b.bundle_height_mm)
+        top = max(top, pos.z+b.height_for(pos.short_boxes))
         counts[pos.item] = counts.get(pos.item, 0) + 1
     boxes = 0
     for i, count in counts.items():

@@ -20,7 +20,7 @@ class MaterialSupport:
                                            pos.half_turned, pos.flipped))
 
     def top(self, pos):
-        return round(pos.z + self.rows[pos.item].bundle.bundle_height_mm, 9)
+        return round(pos.z + self.rows[pos.item].bundle.height_for(pos.short_boxes), 9)
 
     def minimum(self, pallet):
         """Return the weakest interlayer contact and its elevation, excluding the deck."""

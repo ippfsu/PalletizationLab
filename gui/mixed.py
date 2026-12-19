@@ -1,5 +1,6 @@
 from collections import Counter
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from optimization.balance import Balance
 from optimization.mixed import pack, repeat_layer, repeat_current
 from optimization.truck import mixed_load
 from optimization.mixed_support import MaterialSupport
+from optimization.short_bundles import CoveredBundle, assign
 from reports.data import mixed_composition
 from visualization.pallet_scene import mixed_color, mixed_scene
 from visualization.viewport import Viewport
@@ -362,6 +364,7 @@ class MixedPage(QWidget):
         if self.window.truck_page.mixed_source:
             self.window.truck_page.set_loaded_pallet(None)
         self.pallets = []
+        self.blocked = ""
         self.template = ()
         self.repeat_saved.hide()
         self.selector.hide()
@@ -396,7 +399,8 @@ class MixedPage(QWidget):
                 raise ValueError("Исходные данные изменились. Пересчитайте заказ.")
             reserved = Counter(pos.item for n, pallet in enumerate(pallets, 1)
                                if n != number for pos in pallet)
-            dialog = MixedDialog(project, pallets[number-1], self, reserved=reserved)
+            previous = Counter(pos.item for pallet in pallets[:number-1] for pos in pallet)
+            dialog = MixedDialog(project, pallets[number-1], self, reserved=reserved, previous=previous)
             dialog.setWindowTitle(f"Ручная раскладка · паллета № {number}")
             defaults = self.window.row_defaults
             dialog.repeat.setChecked(defaults["repeat_current"])
@@ -407,7 +411,7 @@ class MixedPage(QWidget):
         if not dialog.exec():
             return
         if dialog.repeat.isChecked() and dialog.layer.placements:
-            template = tuple(dialog.layer.placements)
+            template = tuple(replace(piece, short_boxes=0) for piece in dialog.layer.placements)
             if dialog.repeat_order.isChecked():
                 self.run_layout(project, partial(repeat_layer, project, template), template=template)
             else:
@@ -432,8 +436,10 @@ class MixedPage(QWidget):
 
     def run_layout(self, project, calculate, edited=None, number=1, *, template=(),
                    restored=None, saved_contacts=None, local_edit=False):
+        prior_pallets = self.pallets or [[]]
+
         def prepare(result, *, control):
-            pallets = edited if edited is not None else result[0]
+            pallets = list(edited if edited is not None else result[0])
             local = local_edit or edited is not None
             manual = restored is None and (local or bool(template))
             if manual:
@@ -452,10 +458,23 @@ class MixedPage(QWidget):
             groups = requirements(project)
             broken = set()
             ranges = []
+            blocked = ""
             previous = None
             for number_in_order, pallet in enumerate(pallets, 1):
                 control.checkpoint()
-                if manual and (not local or number_in_order == number):
+                changed = local_edit and pallet != prior_pallets[number_in_order-1]
+                if edited is not None:
+                    try:
+                        pallet = assign(project, pallet, counts, control.checkpoint)
+                    except CoveredBundle as exc:
+                        if restored is None:
+                            raise ValueError(f"Паллета № {number_in_order}. {exc}") from exc
+                        # Preserve the old drawing for inspection, never ship it as a valid result.
+                        blocked = blocked or (f"Паллета № {number_in_order}. {exc} "
+                                              "Исправьте раскладку или пересчитайте заказ.")
+                    changed = pallet != pallets[number_in_order-1]
+                    pallets[number_in_order-1] = pallet
+                if manual and (not local or changed or number_in_order == number):
                     signature = tuple(pallet)
                     if signature not in verified:
                         layer = MixedLayer(project, pallet)
@@ -501,7 +520,8 @@ class MixedPage(QWidget):
                         if any(left[i] < n for i, n in group.items()):
                             reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
-            return scene, counts, loads, messages, contacts, below, inputs(project, mixed=True), ranges, measurements
+            return (pallets, scene, counts, loads, messages, contacts, below,
+                    inputs(project, mixed=True), ranges, measurements, blocked)
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -509,8 +529,8 @@ class MixedPage(QWidget):
                 return
             self.reset_result()
             self.snapshot = project
-            self.pallets = edited if edited is not None else result[0]
-            scene, counts, loads, messages, self.contacts, below, self.input_key, ranges, self.measurements = prepared
+            (self.pallets, scene, counts, loads, messages, self.contacts, below,
+             self.input_key, ranges, self.measurements, self.blocked) = prepared
             self.template = template
             self.repeat_saved.setVisible(bool(template))
             self.reason = reason = restored["reason"] if restored else reason
@@ -541,15 +561,17 @@ class MixedPage(QWidget):
                 self.display(number, scene)
                 if restored:
                     self.view.layer_selector.setValue(restored["layer"])
-                self.window.truck_page.set_mixed_loads(loads, project.auto_quantity and len({r.group for r in project.order}) == 1)
+                if not self.blocked:
+                    auto = project.auto_quantity and len({r.group for r in project.order}) == 1
+                    self.window.truck_page.set_mixed_loads(loads, auto)
 
         self.window.start_calculation("Сборный груз", calculate, done, prepare=prepare)
 
     def display(self, number, scene):
         self.view.show_pallet_scene(scene)
         self.shown = number
-        self.export_card.setEnabled(True)
-        self.export_steps.setEnabled(True)
+        self.export_card.setEnabled(not self.blocked)
+        self.export_steps.setEnabled(not self.blocked)
         self.sync_range()
         group = self.rows[self.pallets[number-1][0].item].group
         text = f"{self.summary}   ·   Группа №{group} · на паллете {self.loads[number-1].boxes} коробок"
@@ -560,8 +582,11 @@ class MixedPage(QWidget):
         text += f" · смещение центра объёма {offset:.1f} мм"
         if spread is not None:
             text += f" · перепад стопок {spread:.1f} мм"
-        self.info.setToolTip("Смещение от центра паллеты рассчитано по объёму материала полных пачек. "
+        self.info.setToolTip("Смещение от центра паллеты рассчитано по фактическому объёму материала пачек. "
                              "Перепад показан для независимых стопок. Прочность и устойчивость не рассчитаны.")
+        if self.blocked:
+            text = "⚠ Только просмотр. " + self.blocked
+            self.info.setToolTip(text)
         self.info.setText(text)
         counts = Counter(pos.item for pos in self.pallets[number-1])
         for i in range(len(self.rows)):

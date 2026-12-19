@@ -144,7 +144,7 @@ def mixed_composition(project, counts, previous):
 
 
 def mixed_pallets(project, pallets, *, selected=None):
-    """Stream snapshots in order. Preserve calculated mixed geometry even for short bundles."""
+    """Snapshot the actual heights assigned to individual placements in the mixed result."""
     previous = Counter()
     profiles = {}
     for number, pallet in enumerate(pallets, 1):
@@ -160,8 +160,11 @@ def mixed_pallets(project, pallets, *, selected=None):
                          profile=profiles.get(i))
             profiles[i] = part.profile
             parts.append(part)
+        expected = Counter((part.item, part.short_boxes) for part in parts if part.short_boxes)
+        if Counter((p.item, p.short_boxes) for p in pallet if p.short_boxes) != expected:
+            raise ValueError(f"Паллета № {number}. Уточните место неполной пачки. Пересчитайте заказ.")
         positions = (Position(p.item, p.x, p.y, p.z, _angle(p), p.flipped,
-                              project.order[p.item].bundle.bundle_height_mm) for p in pallet)
+                              project.order[p.item].bundle.height_for(p.short_boxes)) for p in pallet)
         yield _pallet(project, number, parts, positions, mixed=True)
         if selected is not None:
             return
@@ -203,7 +206,7 @@ def group_pallets(result, pallets=None, loads=None):
         source = result.numbers[slot]-1 if result.numbers else 0
         key = ()
         if pallets is not None:
-            key = tuple(sorted((p.item, p.x, p.y, p.z, p.rotated, p.half_turned, p.flipped)
+            key = tuple(sorted((p.item, p.x, p.y, p.z, p.rotated, p.half_turned, p.flipped, p.short_boxes)
                                for p in pallets[source]))
         if loads:
             key = (key, loads[source].boxes)
