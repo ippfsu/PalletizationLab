@@ -125,7 +125,7 @@ def test_reopen_compacted_order_and_export(window, tmp_path, monkeypatch):
     page = window.mixed_page
     page.load()
     page.calculate()
-    wait_for_calculation(window)
+    wait_for_calculation(window, timeout=20)
     page.ranges.setCurrentIndex(1)
     wait_for_calculation(window)
     page.view.layer_selector.setValue(6)

@@ -24,8 +24,8 @@ def fail_on_unexpected_message_box(monkeypatch):
         monkeypatch.setattr(f"main.QMessageBox.{name}", unexpected)
 
 
-def wait_for_calculation(window):
-    deadline = monotonic() + 5
+def wait_for_calculation(window, *, timeout=5):
+    deadline = monotonic() + timeout
     while window.calculation is not None and monotonic() < deadline:
         QTest.qWait(5)
     assert window.calculation is None
@@ -237,7 +237,7 @@ def test_cancel_render_phase_leaves_existing_pallet_scene(monkeypatch):
     window.pallet_page.box_length.setValue(350)
     window.calculate_pallet()
     try:
-        deadline = monotonic() + 5
+        deadline = monotonic() + timeout
         while window.calculation_dialog.bar.value() < 70 and monotonic() < deadline:
             QTest.qWait(5)
         assert window.calculation_dialog.bar.value() == 74
