@@ -254,11 +254,68 @@ def check_error_cycle():
         dialog.close()
 
 
+def check_group_history():
+    positions = [(10, 10), (10, 40), (10, 70)]
+    single = ManualLayerDialog(layer(box(0, 0, 20, 10),
+                                     [ManualPlacement(*p) for p in positions], height=544))
+    single.split_button.click()
+    single.single_level.setCurrentIndex(1)
+    single.selection = {1, 2}
+    single.remove()
+    mixed = MixedDialog(Project(order=[item(300, 200, 200, 6)]), [])
+    mixed.repeat.setChecked(False)
+    for y in (10, 300, 600):
+        mixed.apply_placement(Piece(10, y), None)
+    mixed.selected = 0
+    mixed.copy_to(mixed.layer.z + 200)
+
+    for dialog, selector in ((single, single.single_level), (mixed, mixed.level)):
+        dialog.resize(760, 360)
+        dialog.show()
+        QApplication.processEvents()
+        original = list(dialog.layer.placements)
+        assert len(original) == 1
+        selector.setCurrentIndex(0)
+        source = list(dialog.layer.placements)
+        dialog.selection = {1, 2}
+        dialog.redraw()
+        if dialog is single:
+            single.copy_above.click()
+        else:
+            mixed.copy_to(mixed.layer.z + 200)
+        copied = original + source[1:]
+        assert dialog.layer.placements == copied and dialog.selection == {1, 2}
+        dialog.view.setFocus()
+        QTest.keyClick(dialog.view, Qt.Key.Key_Delete)
+        assert dialog.layer.placements == original and not dialog.selection
+
+        # Each operation should return to the edited level despite navigation.
+        for key, expected, selection in (
+            (Qt.Key.Key_Z, copied, {1, 2}),
+            (Qt.Key.Key_Z, original, set()),
+            (Qt.Key.Key_Y, copied, {1, 2}),
+            (Qt.Key.Key_Y, original, set()),
+        ):
+            selector.setCurrentIndex(0)
+            assert dialog.layer.placements == source
+            dialog.selected = 0
+            dialog.redraw()
+            QTest.keyClick(dialog.view, key, Qt.KeyboardModifier.ControlModifier)
+            QApplication.processEvents()
+            assert selector.currentIndex() == 1 and dialog.report_z == 344
+            assert dialog.layer.placements == expected
+            assert dialog.selection == selection
+            assert not dialog.report.invalid
+        assert not dialog.redo_button.isEnabled()
+        dialog.close()
+
+
 def check_editors():
     app = QApplication([])
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
     check_error_cycle()
+    check_group_history()
     single = ManualLayerDialog(layer(box(0, 0, 20, 10), [ManualPlacement(10, 10)]))
     single.split_button.click()
     row = item(420, 286, 200, 360)
