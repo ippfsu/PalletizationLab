@@ -460,3 +460,36 @@ def test_mixed_t_groups_close_central_space(tmp_path, mirror, levels):
     parts = [layer.profile(p) for p in layer.placements]
     assert union_all(parts).envelope.area <= 1200 * 600 + 1e-7
     assert mirror or not any(p.flipped for p in pallets[0])
+
+
+def test_dense_pallets_share_last_pallet_with_rectangle_remainder(tmp_path):
+    contour = profile(tmp_path/'step', [(0, 0), (312.5, 0), (312.5, 125),
+                                       (250, 125), (250, 250), (0, 250)], 400, 200)
+    rectangle = item(351, 300, 200, 200)
+    project = Project(pallet=PalletSettings(1200, 800, 144, 1800), order=[contour, rectangle])
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0, 0] and len(pallets) == 8
+    assert Counter(pos.item for pallet in pallets for pos in pallet) == {0: 400, 1: 200}
+    assert sum(len(pallet) == 96 and all(pos.item == 0 for pos in pallet)
+               for pallet in pallets) == 4
+    assert Counter(pos.item for pos in pallets[-1]) == {0: 16, 1: 8}
+    audit = MaterialSupport(project, SearchControl())
+    assert all(audit.minimum(pallet)[0] >= 0.95 for pallet in pallets)
+
+
+def test_tail_merge_checks_material_under_rectangle(tmp_path):
+    from optimization.mixed import Placement
+    from optimization.mixed_contours import _Search, _merge_tails
+
+    lower = profile(tmp_path/'notch', [(0, 0), (100, 0), (100, 40), (40, 40),
+                                       (40, 100), (0, 100)], height=120)
+    project = Project(pallet=PalletSettings(100, 100, 0, 220),
+                      order=[lower, item(100, 100, 100, 1)])
+    pallets = [[Placement(i, 0, 0, 0, False)] for i in range(2)]
+    _merge_tails(_Search(project, SearchControl()), pallets, 0)
+    assert len(pallets) == 2
+    # The L supports 64% of the rectangle.
+    project.optimization.minimum_support_percent = 64
+    _merge_tails(_Search(project, SearchControl()), pallets, 0)
+    assert len(pallets) == 1
+    assert MaterialSupport(project, SearchControl()).minimum(pallets[0])[0] == pytest.approx(0.64)

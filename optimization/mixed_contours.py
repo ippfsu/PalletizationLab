@@ -1,4 +1,5 @@
 """Bounded mixed contour searches using repeated columns or independent levels."""
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cached_property
 from math import ceil, floor
@@ -847,6 +848,26 @@ def _repeat_grid(search, grid, extra, partners=None):
     return pallets, [a.quantity, b.quantity] if project.auto_quantity else remaining
 
 
+def _merge_tails(search, pallets, companion_index):
+    """Try one shared pallet without changing any full contour pallets."""
+    from optimization.mixed_support import MaterialSupport
+
+    project, control = search.project, search.control
+    counts = Counter(pos.item for pos in pallets[companion_index] + pallets[-1])
+    ids = sorted(counts)
+    rows = [replace(project.order[i], quantity=counts[i], box_quantity=0) for i in ids]
+    packed, left = _pack_group(replace(project, order=rows), control=control, template=())
+    if len(packed) != 1 or any(left):
+        return
+    merged = [replace(pos, item=ids[pos.item]) for pos in packed[0]]
+    # The envelope packer can put a rectangle above a cutout in the DXF.
+    contact = MaterialSupport(project, control).minimum(merged)
+    if contact and contact[0]*100 + 1e-7 < project.optimization.minimum_support_percent:
+        return
+    pallets.pop(companion_index)
+    pallets[-1] = merged
+
+
 def _dense_layers(search, index, incumbent):
     """Reuse the single-product nesting search, reserving columns for other products."""
     project, control = search.project, search.control
@@ -931,6 +952,9 @@ def _dense_layers(search, index, incumbent):
             pallets.append(pallet)
             if companion:
                 break
+    if (not project.auto_quantity and others and len(pallets) > len(others)
+            and len(pallets[-1]) < capacity * len(variant.placements)):
+        _merge_tails(search, pallets, len(others) - 1)
     rest[index] = row.quantity if project.auto_quantity else remaining
     return pallets, rest
 
