@@ -829,3 +829,27 @@ def test_truck_warning_tracks_actual_pallets(app):
     calculate(2100)
     assert truck.load_warning.isHidden() and not truck.load_warning.text()
     truck.close()
+
+
+def test_title_tracks_project_file_and_active_tab(app, tmp_path, monkeypatch):
+    window = MainWindow()
+    try:
+        path = tmp_path / "Заказ 2041.json"
+        window._save_to(path)
+        assert window.windowTitle() == "Заказ 2041 — Паллетизация — Palletization Lab"
+        window.tabs.setCurrentWidget(window.mixed_page)
+        assert window.windowTitle() == "Заказ 2041 — Сборный груз — Palletization Lab"
+        monkeypatch.setattr("main.QInputDialog.getText", lambda *a, **kw: ("Смена Б", True))
+        window.new_project()
+        assert window.windowTitle().startswith("Смена Б")
+        assert "Заказ 2041" not in window.windowTitle()
+        window._save_to(tmp_path / "Копия.json")
+        assert window.windowTitle().startswith("Копия (Смена Б) — ")
+        window._save_to(tmp_path / "Смена Б.json")
+        assert window.windowTitle().count("Смена Б") == 1
+        monkeypatch.setattr("main.QFileDialog.getOpenFileName", lambda *args: (str(path), ""))
+        window.open_project()
+        assert window.windowTitle().startswith("Заказ 2041 — ")
+        assert "Смена Б" not in window.windowTitle()
+    finally:
+        window.close()

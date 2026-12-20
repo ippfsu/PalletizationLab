@@ -447,7 +447,9 @@ class ManualLayerDialog(QDialog):
         return moved
 
     def reveal_focused_control(self):
-        widget = self.focusWidget()
+        self._reveal_control(self.focusWidget())
+
+    def _reveal_control(self, widget):
         scroll = self.editor_scroll
         if widget and scroll.widget().isAncestorOf(widget):
             viewport = scroll.viewport()
@@ -464,7 +466,7 @@ class ManualLayerDialog(QDialog):
 
     def show_full_view(self):
         self.view.fit_content()
-        self.editor_scroll.ensureWidgetVisible(self.view, 0, 0)
+        self._reveal_control(self.view)
 
     def locate_error(self):
         keys = sorted(self.report.invalid)
@@ -481,7 +483,7 @@ class ManualLayerDialog(QDialog):
         self.redraw()
         self.view.auto_fit = False
         self.view.centerOn(self.items_by_index[index])
-        self.editor_scroll.ensureWidgetVisible(self.view, 0, 0)
+        self._reveal_control(self.view)
 
     def upper_shapes(self):
         if self.layer.z+1 < len(self.layer.groups):

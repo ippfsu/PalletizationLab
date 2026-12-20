@@ -89,11 +89,14 @@ def click_action(dialog, button):
     QApplication.processEvents()
 
 
-def check_keyboard_navigation(dialog, selectors):
+def check_keyboard_navigation(dialog, selectors, *, invalid=False):
     cancel = dialog.actions.button(QDialogButtonBox.StandardButton.Cancel)
     required = {cancel, dialog.view, dialog.x_field, dialog.y_field, dialog.step, *selectors}
     zoom = dialog.view.transform().m11()
-    dialog.apply_button.setFocus()
+    start = cancel if invalid else dialog.apply_button
+    if invalid:
+        required.update((dialog.locate, dialog.undo_button))
+    start.setFocus()
     QApplication.processEvents()
     for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
         seen = set()
@@ -101,7 +104,7 @@ def check_keyboard_navigation(dialog, selectors):
             widget = QApplication.focusWidget()
             assert widget is not None and dialog.isAncestorOf(widget)
             if widget in seen:
-                assert widget is dialog.apply_button
+                assert widget is start
                 break
             seen.add(widget)
             expected = widget.rect()
@@ -112,6 +115,10 @@ def check_keyboard_navigation(dialog, selectors):
             QTest.keyClick(widget, Qt.Key.Key_Tab, modifier)
             QApplication.processEvents()
         assert required <= seen
+        assert (dialog.apply_button in seen) == (not invalid)
+        assert dialog.apply_button.isEnabled() == (not invalid)
+        if invalid:
+            assert dialog.warning.isVisible() and dialog.warning.text()
         assert dialog.view.transform().m11() == zoom
 
 
@@ -171,6 +178,7 @@ def check_editors():
         for widget in (dialog.warning, dialog.apply_button):
             assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
         check_short_window(dialog)
+        check_keyboard_navigation(dialog, selectors, invalid=True)
         click_action(dialog, dialog.apply_button)
         assert dialog.isVisible()
         dialog.resize(1092, 450)
@@ -178,7 +186,8 @@ def check_editors():
         dialog.locate.click()
         app.processEvents()
         assert view.visibleRegion().boundingRect().height() == view.height()
-        dialog.undo_button.click()
+        QTest.keyClick(dialog, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
         assert dialog.apply_button.isEnabled()
         dialog.resize(1280, 900)
         app.processEvents()

@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
         self.pallet_variant_mode = "rectangular"
         self.statusBar().showMessage("Готово. Выберите геометрию пачки и способ расчёта.")
         self._load_into_widgets()
+        self.tabs.currentChanged.connect(self._update_title)
         self._update_title()
         self._load_default_dxf()
         page = self.pallet_page
@@ -840,7 +841,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Проект сохранён: {output}")
 
     def _update_title(self):
-        self.setWindowTitle(f"Palletization Lab — {self.project.name}")
+        name = self.project.name.strip() or "Новый проект"
+        if self.project_file is None:
+            title = f"{name} (не сохранён)"
+        else:
+            title = self.project_file.stem
+            if name != "Новый проект" and name != title:
+                title += f" ({name})"
+        tab = self.tabs.tabText(self.tabs.currentIndex())
+        self.setWindowTitle(f"{title} — {tab} — Palletization Lab")
 
 
 def main():
