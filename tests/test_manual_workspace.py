@@ -237,7 +237,7 @@ def test_cancel_render_phase_leaves_existing_pallet_scene(monkeypatch):
     window.pallet_page.box_length.setValue(350)
     window.calculate_pallet()
     try:
-        deadline = monotonic() + timeout
+        deadline = monotonic() + 5
         while window.calculation_dialog.bar.value() < 70 and monotonic() < deadline:
             QTest.qWait(5)
         assert window.calculation_dialog.bar.value() == 74
