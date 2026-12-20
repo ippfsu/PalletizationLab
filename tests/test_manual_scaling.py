@@ -175,10 +175,66 @@ def check_error_navigation(dialog, selector):
         assert view.transform().m11() == zoom
 
 
+def check_error_cycle():
+    single = ManualLayerDialog(layer(box(0, 0, 20, 10),
+                                     [ManualPlacement(10, 10), ManualPlacement(10, 40)], height=544))
+    single.split_button.click()
+    mixed = MixedDialog(Project(order=[item(300, 200, 200, 4)]), [])
+    mixed.repeat.setChecked(False)
+    mixed.apply_placement(Piece(10, 10), None)
+    mixed.apply_placement(Piece(10, 400), None)
+    mixed.select_all()
+    mixed.copy_to(mixed.layer.z + 200)
+    for dialog, selector in ((single, single.single_level), (mixed, mixed.level)):
+        dialog.resize(760, 360)
+        dialog.show()
+        QApplication.processEvents()
+        levels = []
+        for index in (0, 1):
+            selector.setCurrentIndex(index)
+            levels.append(dialog.report_z)
+            dialog.select_all()
+            dialog.translate_selection(-100, 0)
+        selector.setCurrentIndex(0)
+        QApplication.processEvents()
+        assert levels == [144, 344]
+        wheel(dialog.view.viewport(), 120)
+        zoom = dialog.view.transform().m11()
+        dialog.locate.setFocus()
+        remaining = [(0, 0), (0, 1), (1, 0), (1, 1)]
+        while remaining:
+            assert dialog.report.invalid == {(levels[i], j) for i, j in remaining}
+            assert dialog.locate.isEnabled() and not dialog.apply_button.isEnabled()
+            assert dialog.warning.isVisible() and dialog.warning.text()
+            assert dialog.apply_button.toolTip() == dialog.warning.text()
+            first_level, first_piece = remaining[0]
+            assert f"({levels[first_level]:g} мм, пачка № {first_piece+1})" in dialog.warning.text()
+            # One extra activation wraps to the first error, which we then correct.
+            for i, j in remaining + remaining[:1]:
+                QTest.keyClick(dialog.locate, Qt.Key.Key_Space)
+                QApplication.processEvents()
+                assert QApplication.focusWidget() is dialog.locate
+                assert (selector.currentIndex(), dialog.selected) == (i, j)
+                assert dialog.report_z == levels[i]
+                view = dialog.view
+                center = view.mapFromScene(dialog.items_by_index[j].sceneBoundingRect().center())
+                assert view.viewport().visibleRegion().contains(center)
+                assert view.transform().m11() == zoom
+            dialog.translate_selection(100, 0)
+            QApplication.processEvents()
+            remaining.pop(0)
+            assert dialog.invalid == {j for i, j in remaining if i == selector.currentIndex()}
+        assert not dialog.report.invalid
+        assert not dialog.warning.text() and not dialog.apply_button.toolTip()
+        assert not dialog.locate.isEnabled() and dialog.apply_button.isEnabled()
+        dialog.close()
+
+
 def check_editors():
     app = QApplication([])
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
+    check_error_cycle()
     single = ManualLayerDialog(layer(box(0, 0, 20, 10), [ManualPlacement(10, 10)]))
     single.split_button.click()
     row = item(420, 286, 200, 360)
