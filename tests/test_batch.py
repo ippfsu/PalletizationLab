@@ -148,19 +148,26 @@ def test_reopen_compacted_order_and_export(window, tmp_path, monkeypatch):
         assert [(d.boxes, d.height_mm, scene.bundle_count, copies)
                 for d, scene, copies in groups(other, options)] == [
                     (1271, 1744, 64, 1), (1642, 1544, 83, 1)]
+        from reports.pdf import save_pdf
+        totals = []
+
+        def capture_totals(target, documents, progress):
+            # Check the printed total independently of platform PDF text extraction.
+            totals.append(int(documents[0].pages[-1].rows[-1].cells[-1]))
+            return save_pdf(target, documents, progress)
+
+        monkeypatch.setattr("gui.batch.save_pdf", capture_totals)
         folder = save_batch(other, tmp_path, options, lambda _: True)
+        assert totals == [1271, 1642, 2913]
         files = list(folder.glob("*.pdf"))
         assert len(files) == 3
         pages = 0
-        covers = []
         for path in files:
             pdf = QPdfDocument()
             assert pdf.load(str(path)) == QPdfDocument.Error.None_
             pages += pdf.pageCount()
-            covers.append(pdf.getAllText(0).text())
+            assert not pdf.render(0, pdf.pagePointSize(0).toSize()).isNull()
             pdf.close()
-        for boxes in (1271, 1642, 2913):
-            assert any(str(boxes) in text for text in covers)
         images = list(folder.glob("*.png"))
         assert len(images) == pages
         assert all(not QImage(str(path)).isNull() for path in images)
