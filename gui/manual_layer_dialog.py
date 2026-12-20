@@ -215,7 +215,8 @@ class ManualLayerDialog(QDialog):
         self.editor_scroll = QScrollArea()
         self.editor_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.editor_scroll.setWidgetResizable(True)
-        self.editor_scroll.setMinimumSize(500, 280)
+        # Leave room for validation and both actions in a 360 px high window.
+        self.editor_scroll.setMinimumSize(500, 200)
         body = QWidget()
         layout = self.editor_layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)

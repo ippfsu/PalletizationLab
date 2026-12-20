@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
 from shapely import box
 
 from gui.manual_layer_dialog import ManualLayerDialog, ToolRow
@@ -59,11 +59,34 @@ def test_scroll_preserves_exact_order_and_truck(monkeypatch):
     window.close()
 
 
-@pytest.mark.parametrize("scale", ["1.25", "1.5"])
+@pytest.mark.parametrize("scale", ["1", "1.25", "1.5"])
 def test_scaled_editors(scale):
     # Qt reads the scale before constructing the single application instance.
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=scale)
     subprocess.run([sys.executable, "-m", "tests.test_manual_scaling"], env=env, check=True, timeout=30)
+
+
+def check_short_window(dialog):
+    dialog.resize(760, 360)
+    QApplication.processEvents()
+    assert dialog.height() <= 360
+    cancel = dialog.actions.button(QDialogButtonBox.StandardButton.Cancel)
+    bar = dialog.editor_scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    for position in (0, bar.maximum()):
+        bar.setValue(position)
+        QApplication.processEvents()
+        for button in (dialog.apply_button, cancel):
+            assert button.visibleRegion().boundingRect() == button.rect()
+            assert button.width() >= button.sizeHint().width()
+            center = button.mapTo(dialog, button.rect().center())
+            assert dialog.childAt(center) is button
+
+
+def click_action(dialog, button):
+    center = button.mapTo(dialog, button.rect().center())
+    QTest.mouseClick(dialog.windowHandle(), Qt.MouseButton.LeftButton, pos=center)
+    QApplication.processEvents()
 
 
 def check_editors():
@@ -121,6 +144,11 @@ def check_editors():
         assert not dialog.apply_button.isEnabled()
         for widget in (dialog.warning, dialog.apply_button):
             assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
+        check_short_window(dialog)
+        click_action(dialog, dialog.apply_button)
+        assert dialog.isVisible()
+        dialog.resize(1092, 450)
+        app.processEvents()
         dialog.locate.click()
         app.processEvents()
         assert view.visibleRegion().boundingRect().height() == view.height()
@@ -129,7 +157,13 @@ def check_editors():
         dialog.resize(1280, 900)
         app.processEvents()
         assert bar.maximum() == 0 and view.height() > view.minimumHeight()
-        dialog.close()
+        check_short_window(dialog)
+        click_action(dialog, dialog.apply_button)
+        assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Accepted
+        dialog.show()
+        check_short_window(dialog)
+        click_action(dialog, dialog.actions.button(QDialogButtonBox.StandardButton.Cancel))
+        assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Rejected
 
 
 if __name__ == "__main__":
