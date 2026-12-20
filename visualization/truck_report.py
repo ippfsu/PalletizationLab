@@ -1,4 +1,6 @@
 """One PNG with a scaled truck floor and one full 3D view per loaded layout."""
+import os
+import sys
 from collections import Counter
 from math import ceil
 
@@ -11,6 +13,10 @@ from reports.data import group_pallets
 
 
 def render_pallet(plotter, scene):
+    # Older X-only VTK builds abort the process instead of raising an exception.
+    if sys.platform.startswith("linux") and not os.getenv("DISPLAY"):
+        if plotter.render_window.IsA("vtkXOpenGLRenderWindow"):
+            raise RuntimeError("Для 3D нужен X-сервер или VTK с поддержкой EGL/OSMesa.")
     drawn = draw_pallet_scene(plotter, scene)
     plotter.hide_axes()
     if drawn.caption is not None:
@@ -24,7 +30,7 @@ def render_pallet(plotter, scene):
                   pixels.shape[1]*3, QImage.Format_RGB888).copy()
 
 
-def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0, warning=""):
+def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0, warning="", pallet_rect=None):
     length, width, height = dimensions
     count = len(loads)
     if not count:
@@ -74,6 +80,8 @@ def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0
         for pos, index in zip(result.placements, labels):
             rect = QRectF(x0+pos.x_mm*scale, y0+(width-pos.top)*scale,
                           pos.length_mm*scale, pos.width_mm*scale)
+            if pallet_rect:
+                pallet_rect(rect)
             painter.fillRect(rect, QColor(mixed_color(index)).lighter(126))
             painter.setPen(QPen(QColor("white"), 3))
             painter.drawRect(rect)

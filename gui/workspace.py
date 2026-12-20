@@ -5,7 +5,8 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QSpinBox, QComboBox, QCheckBox, QPushButton,
     QSplitter, QTableWidget, QTableWidgetItem, QHeaderView, QScrollArea
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction
 from visualization.viewport import Viewport
 from gui.truck_plan import TruckPlan
 
@@ -419,26 +420,39 @@ class TruckWorkspace(QWidget):
         self.load_warning.setStyleSheet(
             "background:#fff4d6; color:#723b00; border:1px solid #d59a34; padding:10px;")
         layout.addWidget(self.load_warning)
-        self.export = QPushButton("Экспорт PNG…")
-        layout.addWidget(self.export)
-        self.export_card = QPushButton("Карта загрузки (PNG)…")
-        layout.addWidget(self.export_card)
+        self.export = QAction("Схема загрузки автомобиля с 3D-видами…", self)
+        self.export_card = QAction("Карта загрузки автомобиля по листам…", self)
         layout.addStretch(1)
         scene = QWidget()
         scene_layout = QVBoxLayout(scene)
-        scene_layout.addWidget(QLabel("Кузов · вид сверху"))
         self.plan = TruckPlan()
         scene_layout.addWidget(self.plan, 4)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         self.summary.setStyleSheet("background:white; padding:14px; border:1px solid #dce2e8;")
-        scene_layout.addWidget(self.summary, 1)
+        layout.insertWidget(layout.indexOf(self.load_warning), self.summary)
         splitter.addWidget(panel_scroll); splitter.addWidget(scene); splitter.setSizes([360, 900])
 
         self.loaded_pallet = None
         for field in (self.length, self.width, self.height, self.gap, self.pallet_count):
             field.valueChanged.connect(self.clear_result)
         self.set_loaded_pallet(None)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self, self.show_report)
+
+    def show_report(self):
+        if not self.isVisible() or not self.export.isEnabled() or self.preview_attempted:
+            return
+        from gui.truck_export import report_image
+        self.preview_attempted = True
+        rects = []
+        try:
+            image = report_image(self.window(), pallet_rect=rects.append)
+            self.plan.show_report(image, rects)
+        except Exception as exc:
+            self.summary.setText(self.summary.text() + f"\nНе удалось показать 3D-схему: {exc}")
 
     def set_loaded_pallet(self, pallet):
         self.box_order = None
@@ -471,6 +485,7 @@ class TruckWorkspace(QWidget):
 
     def clear_result(self):
         self.result = None
+        self.preview_attempted = False
         self.export.setEnabled(False)
         self.export_card.setEnabled(False)
         self.plan.draw(self.length.value(), self.width.value())
@@ -510,6 +525,7 @@ class TruckWorkspace(QWidget):
 
     def show_layout(self, result):
         self.result = result
+        self.preview_attempted = False
         self.export.setEnabled(bool(result.placements))
         self.export_card.setEnabled(bool(result.placements))
         self.plan.draw(self.length.value(), self.width.value(), result.placements, result.numbers)
@@ -529,6 +545,7 @@ class TruckWorkspace(QWidget):
         if result.notice:
             text += "\n" + result.notice
         self.summary.setText(text)
+        self.show_report()
 
     def load_project(self, project):
         self.length.setValue(project.truck.length_mm)

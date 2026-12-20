@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QFormLayout, QLabel, QLineEdit, QMessageBox, QProgressDialog)
 
 from gui.pallet_export import check_mixed, mixed_document, order_data
-from gui.truck_export import selected_truck
+from gui.truck_export import report_image, selected_truck
 from gui.support_confirmation import confirm_release, truck_warning
 from optimization.search_control import SearchControl, SearchStopped
 from reports.data import mixed_pallets
@@ -33,6 +33,7 @@ class Options:
     png: bool = False
     order: str = ""
     note: str = ""
+    overview: bool = False
 
     def caption(self, project):
         if self.order:
@@ -96,7 +97,7 @@ def save_batch(window, parent, options, update):
 
     if not options.pdf and not options.png:
         raise ValueError("Выберите формат экспорта.")
-    if options.truck and not truck_available(window, options.mixed):
+    if (options.truck or options.overview) and not truck_available(window, options.mixed):
         raise ValueError("Загрузка автомобиля не соответствует выбранному расчёту.")
 
     def check(message):
@@ -156,6 +157,11 @@ def save_batch(window, parent, options, update):
                 snapshot = replace(snapshot, project=options.caption(snapshot.project))
                 write(label, [truck_card(snapshot, order=truck.box_order, order_loads=truck.order_loads,
                                          mixed=options.mixed, sheet=window.sheet, warning=truck_warning(window))], vehicle=True)
+            if options.overview:
+                label = "Схема загрузки автомобиля с 3D-видами"
+                image = report_image(window, lambda i, n: check(f"{label} · {i+1} из {n}"),
+                                     project=options.caption(window.project.name).replace("\n", " · "))
+                save_report(image, folder / (export_name(base, label) + ".png"))
             check("Завершение экспорта")
         except ValueError as exc:
             raise ValueError(f"{label or base}. {exc}") from exc
@@ -189,9 +195,13 @@ def batch_dialog(window):
     details = QCheckBox("Добавить послойные схемы или шаги укладки")
     truck = QCheckBox("Добавить карту загрузки автомобиля")
 
+    overview = QCheckBox("Добавить схему загрузки с 3D-видами (PNG)")
+
     def refresh():
+        overview.setChecked(False)
         truck.setChecked(False)
         truck.setEnabled(truck_available(window, source.currentData()))
+        overview.setEnabled(truck.isEnabled())
 
     source.currentIndexChanged.connect(refresh)
     refresh()
@@ -200,6 +210,7 @@ def batch_dialog(window):
     formats = QComboBox()
     formats.addItems(["PDF", "PNG", "PDF и PNG"])
     form.addRow("Формат", formats)
+    form.addRow(overview)
     order, note = QLineEdit(), QLineEdit()
     form.addRow("Номер заказа", order)
     form.addRow("Примечание", note)
@@ -214,7 +225,7 @@ def batch_dialog(window):
             return
         options = Options(source.currentData(), details.isChecked(), truck.isChecked(),
                           formats.currentIndex() != 1, formats.currentIndex() != 0,
-                          order.text().strip(), note.text().strip())
+                          order.text().strip(), note.text().strip(), overview.isChecked())
     finally:
         dialog.deleteLater()
     if options.mixed and not confirm_release(window, "batch"):

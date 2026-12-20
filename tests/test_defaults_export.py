@@ -118,7 +118,7 @@ def test_truck_export_after_calculation_and_reset(app, monkeypatch, tmp_path):
     assert truck.export.isEnabled() and truck.export_card.isEnabled()
     monkeypatch.setattr("gui.pallet_export.QFileDialog.getExistingDirectory", lambda *args: str(tmp_path))
     monkeypatch.setattr("gui.pallet_export.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
-    truck.export_card.click()
+    truck.export_card.trigger()
     saved, = tmp_path.glob("*/*.png")
     assert QImage(str(saved)).width() == 3508
     assert "Осталось" not in production_card(window).project
@@ -143,8 +143,22 @@ def test_truck_export_after_calculation_and_reset(app, monkeypatch, tmp_path):
     export_report(window, path, QProgressDialog())
     assert path.is_file() and len(scenes) == 1
     assert scenes[0].bundle_count == 64
+    assert truck.export in window.png_menu.actions()
+    assert truck.export_card in window.png_menu.actions()
+    window.tabs.setCurrentWidget(truck)
+    window.show()
+    app.processEvents()
+    assert truck.plan.has_report
+    preview = truck.plan.scene().items()[-1].pixmap().toImage()
+    assert preview == QImage(str(path)).convertToFormat(preview.format())
+    assert any("Паллета 1" in item.toolTip() for item in truck.plan.scene().items())
+    called = []
+    monkeypatch.setattr("gui.truck_export.export_dialog", called.append)
+    truck.export.trigger()
+    assert called == [window]
     truck.height.setValue(100)
     assert not truck.export.isEnabled() and not truck.export_card.isEnabled() and truck.result is None
+    assert not truck.plan.has_report
     window.close()
 
 

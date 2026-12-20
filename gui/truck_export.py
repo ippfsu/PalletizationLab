@@ -43,22 +43,20 @@ def card_dialog(window):
     _sets_dialog(window, "Папка для карты загрузки автомобиля", save)
 
 
-def export_report(window, path, progress):
+def report_image(window, update=None, *, project=None, pallet_rect=None):
+    """Build the same overview for the workspace and both PNG export paths."""
     import pyvista as pv
 
     truck = window.truck_page
     mixed = window.mixed_page if truck.mixed_source else None
     report = selected_truck(window)
     sources, loads = report.sources, report.loads
-    progress.setRange(0, len(sources)+1)
-    progress.setValue(0)
+    warning = truck_warning(window)
     plotter = pv.Plotter(off_screen=True, window_size=(900, 600))
     try:
         def picture(index):
-            progress.setLabelText(f"Подготовка паллеты {index+1} из {len(sources)}")
-            progress.setValue(index+1)
-            if progress.wasCanceled():
-                raise SearchStopped
+            if update:
+                update(index, len(sources))
             if mixed:
                 scene = mixed_scene(mixed.snapshot, mixed.pallets[sources[index]], control=SearchControl())
             elif truck.box_order:
@@ -67,14 +65,25 @@ def export_report(window, path, progress):
                 scene = window.pallet_page.viewport.full_scene
             return render_pallet(plotter, scene)
 
-        image = compose_report(report.project, report.dimensions_mm, report.layout, report.labels,
-                               loads, picture,
-                               gap_mm=report.gap_mm, warning=truck_warning(window))
-        if not progress.wasCanceled():
-            save_report(image, path)
-            window.statusBar().showMessage(f"Схема загрузки сохранена: {path}")
+        return compose_report(project or report.project, report.dimensions_mm, report.layout,
+                              report.labels, loads, picture, gap_mm=report.gap_mm,
+                              warning=warning, pallet_rect=pallet_rect)
     finally:
         plotter.close()
+
+
+def export_report(window, path, progress):
+    def update(index, count):
+        progress.setRange(0, count+1)
+        progress.setLabelText(f"Подготовка паллеты {index+1} из {count}")
+        progress.setValue(index+1)
+        if progress.wasCanceled():
+            raise SearchStopped
+
+    image = report_image(window, update)
+    if not progress.wasCanceled():
+        save_report(image, path)
+        window.statusBar().showMessage(f"Схема загрузки сохранена: {path}")
 
 
 def export_dialog(window):

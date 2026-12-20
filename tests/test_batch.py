@@ -17,6 +17,7 @@ def window(app, monkeypatch):
     image = QImage(80, 60, QImage.Format_RGB32)
     image.fill(0xff99ddff)
     monkeypatch.setattr("gui.batch.render_pallet", lambda *_: image)
+    monkeypatch.setattr("gui.truck_export.render_pallet", lambda *_: image)
     w = MainWindow()
     yield w
     w.close()
@@ -53,7 +54,8 @@ def test_order_batch(window, tmp_path):
         save_batch(window, tmp_path, options, lambda label: "0003" not in label)
     assert list(tmp_path.iterdir()) == [folder]
     assert previous == {p.name: p.read_bytes() for p in folder.iterdir()}
-    other = save_batch(window, tmp_path, Options(False, pdf=False, png=True), lambda _: True)
+    other = save_batch(window, tmp_path, Options(False, pdf=False, png=True, overview=True), lambda _: True)
+    assert QImage(str(next(other.glob("*3D*.png")))).width() == 2100
     assert other.name == "Велес 400х300х200 (2)"
     assert len(list(other.glob("Велес 400х300х200 - карта укладки - *.png"))) == 2
 
@@ -102,7 +104,8 @@ def test_batch_menu_defaults(window, monkeypatch, tmp_path):
     def accept(dialog):
         source, formats = dialog.findChildren(QComboBox)
         assert source.currentData() is False and formats.currentText() == "PDF"
-        details, truck = dialog.findChildren(QCheckBox)
+        details, truck, overview = dialog.findChildren(QCheckBox)
+        assert not overview.isEnabled()
         assert not details.isChecked() and not truck.isEnabled()
         formats.setCurrentIndex(2)
         return QDialog.Accepted
