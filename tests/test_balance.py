@@ -139,3 +139,39 @@ def test_mixed_partial_order_centres_bridged_levels_inside_insets(deck):
     assert Balance(project, control).metrics(load)[0] < 1
     assert MaterialSupport(project, control).minimum(load)[0] == pytest.approx(1)
     assert not MixedLayer(project, load).warnings()
+
+
+def test_compact_upper_rows_of_971_box_order():
+    from models.mixed_manual import MixedLayer
+    from reports.data import mixed_pallets
+
+    rows = [item(x, y, 10, 1) for x, y in [(381, 300), (381, 300), (160, 200)]]
+    for row in rows:
+        row.bundle.boxes_per_bundle = 20
+        row.set_boxes(971)
+    project = Project(order=rows)
+    project.optimization.alternate_layers = True
+    control = SearchControl()
+    pallets, rest = pack(project, control=control)
+    assert rest == [0, 0, 0]
+    assert [s.boxes for s in mixed_pallets(project, pallets)] == [1271, 1642]
+    deck = pallets[1]
+    assert len(deck) == 83
+    assert not MixedLayer(project, deck).validate().errors
+    assert Balance(project, control).metrics(deck)[0] < 22
+    assert {(p.x, p.y) for p in deck if p.z == 1144 and p.x < 300} == {
+        (100, 80), (100, 240), (100, 400), (100, 560)}
+    assert MaterialSupport(project, control).minimum(deck)[0] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("gap", ["void", "short", "balanced"])
+def test_layer_compaction_rejects_bad_support_or_worse_balance(gap):
+    project = Project(pallet=PalletSettings(300 if gap == "balanced" else 500, 100, 0, 300),
+                      order=[item(100, 100, 100, 5), item(100, 100, 100, 2)])
+    deck = [Placement(0, x, 0, 0, False) for x in (0, 200)]
+    if gap != "void":
+        project.order[0].bundle.single_box_height_mm = 10
+        project.order[0].bundle.boxes_per_bundle = 10
+        deck.append(Placement(0, 100, 0, 0, False, short_boxes=5 if gap == "short" else 0))
+    deck += [Placement(1, x, 0, 100, False) for x in (0, 200)]
+    assert Balance(project, SearchControl()).compact_layers(deck) == deck

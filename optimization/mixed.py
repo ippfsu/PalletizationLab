@@ -155,6 +155,16 @@ def pack(project, *, control, template=()):
             raise ValueError(f"Группа № {group}. {CoveredBundle(ids[exc.item])}") from exc
         except ValueError as exc:
             raise ValueError(f"Группа № {group}. {exc}") from exc
+        if (not layer and not control.stop_reason and original.optimization.layer_mode == "auto"
+                and modes == {"rectangular"} and len(ids) > 1):
+            # Use actual short heights and preserve the last valid layout on timeout.
+            try:
+                balance = Balance(original, control)
+                for n, pallet in enumerate(result):
+                    result[n] = balance.compact_layers(pallet)
+            except SearchStopped:
+                if control.cancelled:
+                    raise
         for pallet in result:
             pallets.append([replace(pos, item=ids[pos.item]) for pos in pallet])
         for i, qty in zip(ids, rest):

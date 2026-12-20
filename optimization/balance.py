@@ -187,6 +187,85 @@ class Balance:
                 y += depth
         return trial
 
+    def compact_layers(self, pallet):
+        """Close internal gaps without changing levels or the outer limits."""
+        levels = defaultdict(list)
+        for i, pos in enumerate(pallet):
+            levels[pos.z].append(i)
+        if len(levels) < 2 or max(map(len, levels.values())) > 128:
+            return pallet
+        sizes = [self.profile(pos)[4:] for pos in pallet]
+        layers = [levels[z] for z in sorted(levels)]
+        # A horizontal sweep requires independent, non-interleaving levels.
+        for lower, upper in zip(layers, layers[1:]):
+            if any(abs(pallet[i].z + sizes[i][2] - pallet[upper[0]].z) > 1e-8
+                   and not pallet[i].short_boxes for i in lower):
+                return pallet
+
+        def overlap(a, b, axis):
+            start = coords[a][axis]
+            other = coords[b][axis]
+            return min(start + sizes[a][axis], other + sizes[b][axis]) - max(start, other)
+
+        def quality():
+            sides = bond = 0.
+            for k, layer in enumerate(layers):
+                self.control.checkpoint()
+                for n, i in enumerate(layer):
+                    for j in layer[:n]:
+                        x, y = overlap(i, j, 0), overlap(i, j, 1)
+                        if x > 1e-8 and y > 1e-8:
+                            return None
+                        if abs(x) < 1e-8:
+                            sides += max(0., y)
+                        if abs(y) < 1e-8:
+                            sides += max(0., x)
+                    if not k:
+                        continue
+                    area = sizes[i][0]*sizes[i][1]
+                    parts = []
+                    for j in layers[k-1]:
+                        x, y = overlap(i, j, 0), overlap(i, j, 1)
+                        if x > 1e-8 and y > 1e-8:
+                            if pallet[j].short_boxes:
+                                return None
+                            parts.append(x*y/area)
+                    if sum(parts) < 1-1e-8:
+                        return None
+                    bond += (1-sum(f*f for f in parts))/len(layer)
+            return sides, bond
+
+        coords = [[p.x, p.y] for p in pallet]
+        best = None
+        for axis in (0, 1):
+            for direction in (1, -1):
+                old = [xy.copy() for xy in coords]
+                for layer in layers[1:]:
+                    self.control.checkpoint()
+                    # Work from the leading edge. Stop at the nearest blocker
+                    # and leave the outermost piece in every strip in place.
+                    for i in sorted(layer, key=lambda j: -direction*coords[j][axis]):
+                        edges = [coords[j][axis] + (sizes[j][axis] if direction < 0 else -sizes[i][axis])
+                                 for j in layer if direction*(coords[j][axis]-coords[i][axis]) > 1e-8
+                                 and overlap(i, j, 1-axis) > 1e-8]
+                        if edges:
+                            coords[i][axis] = min(edges) if direction > 0 else max(edges)
+                if coords == old:
+                    continue
+                candidate = [replace(p, x=x, y=y) for p, (x, y) in zip(pallet, coords)]
+                score = quality()
+                coords, trial = old, coords
+                if score is None:
+                    continue
+                if best is None:
+                    best = quality()
+                    if best is None:
+                        return pallet
+                if (score[0] > best[0]+1e-7 and score[1] >= best[1]-1e-8
+                        and self.metrics(candidate)[0] <= self.metrics(pallet)[0]+1e-8):
+                    pallet, coords, best = candidate, trial, score
+        return pallet
+
     def center_rows(self, pallet):
         """Close gaps in rectangular levels without changing any elevation."""
         from optimization.mixed_support import MaterialSupport
