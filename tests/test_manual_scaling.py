@@ -140,6 +140,41 @@ def check_level_switch(dialog, selector):
         assert dialog.view.transform().m11() == zoom
 
 
+def tab_to(target, modifier):
+    seen = set()
+    while QApplication.focusWidget() is not target:
+        current = QApplication.focusWidget()
+        assert current is not None and current not in seen
+        seen.add(current)
+        QTest.keyClick(current, Qt.Key.Key_Tab, modifier)
+        QApplication.processEvents()
+    assert target.visibleRegion().boundingRect() == target.rect()
+
+
+def check_error_navigation(dialog, selector):
+    view = dialog.view
+    wheel(view.viewport(), 120)
+    zoom = view.transform().m11()
+    tab_to(selector, Qt.KeyboardModifier.NoModifier)
+    for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+        QTest.keyClick(selector, Qt.Key.Key_Down)
+        QApplication.processEvents()
+        assert selector.currentIndex() == 1
+        tab_to(dialog.locate, modifier)
+        QTest.keyClick(dialog.locate, Qt.Key.Key_Space)
+        QApplication.processEvents()
+        assert QApplication.focusWidget() is dialog.locate
+        assert selector.currentIndex() == 0
+        assert (dialog.report_z, dialog.selected) in dialog.report.invalid
+        item = dialog.items_by_index[dialog.selected]
+        center = view.mapFromScene(item.sceneBoundingRect().center())
+        assert view.viewport().visibleRegion().contains(center)
+        assert not dialog.apply_button.isEnabled()
+        tab_to(selector, modifier)
+        assert selector.currentIndex() == 0
+        assert view.transform().m11() == zoom
+
+
 def check_editors():
     app = QApplication([])
     app.setStyle("Fusion")
@@ -197,6 +232,7 @@ def check_editors():
             assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
         check_short_window(dialog)
         check_keyboard_navigation(dialog, selectors, invalid=True)
+        check_error_navigation(dialog, selectors[-1])
         check_level_switch(dialog, selectors[-1])
         dialog.select_all()
         click_action(dialog, dialog.apply_button)
