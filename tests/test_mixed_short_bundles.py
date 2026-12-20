@@ -540,3 +540,31 @@ def test_two_partial_kits_with_loose_stock(tmp_path, nested, limit, expected):
         assert updated[n-1] == deck
         assert updated == pallets
     assert [s.boxes for s in mixed_pallets(project, pallets)] == ([78] if expected == 1 else [50, 28])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("short, limit, count", [(True, 313, 2), (True, 314, 1),
+                                                (False, 343, 2), (False, 344, 1)])
+def test_partial_kits_with_different_ratios_and_heights(reverse, short, limit, count):
+    rows = []
+    for i, (unit, height, boxes) in enumerate([(1, 16, 10), (2, 10, 17), (1, 15, 10), (3, 6, 28)]):
+        row = OrderItem(str(i), 1, BundleSettings("rectangular", 100, 100, height, 10),
+                        kit=i//2+1, per_kit=unit)
+        row.set_boxes(boxes if short else unit*10)
+        rows.append(row)
+    ids = [3, 2, 1, 0] if reverse else [0, 1, 2, 3]
+    project = Project(pallet=PalletSettings(400, 100, 144, limit), order=[rows[i] for i in ids])
+    template = [Piece(0, 0, item=ids[0]), Piece(100, 0, item=ids[2])]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0]*4 and len(pallets) == count
+    sheets = list(mixed_pallets(project, pallets))
+    assert sum(s.boxes for s in sheets) == (65 if short else 70)
+    if count == 1:
+        assert sheets[0].height_mm == limit
+    for n, deck in enumerate(pallets, 1):
+        amounts = Counter(p.item for p in deck)
+        assert amounts[ids[1]] == 2*amounts[ids[0]]
+        assert amounts[ids[3]] == 3*amounts[ids[2]]
+        assert not MixedLayer(project, deck).validate().errors
+        local = [piece for piece in template if amounts[piece.item]]
+        assert repeat_current(project, pallets, n, local, control=SearchControl())[0] == pallets

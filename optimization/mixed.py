@@ -403,7 +403,10 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
         strategies = ("volume", "grid", "height", "original", "area")
         if extras and not template and any(reserved):
             strategies += ("bridge", "bridge_grid", "bridge_y", "bridge_grid_y")
-        if (nested or extras) and any(reserved[i] for i in partial):
+        # Different kit ratios can require separate stacks even for rectangles:
+        # filling the deck first may strand the last bundle of each row.
+        missing_rows = sum(reserved[i] > 0 for i in partial)
+        if missing_rows and (nested or extras or missing_rows > 1):
             strategies += ("contour",)
         requested = reserved.copy()
         for i in extras:
