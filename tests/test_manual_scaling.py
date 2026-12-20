@@ -104,8 +104,11 @@ def check_keyboard_navigation(dialog, selectors):
                 assert widget is dialog.apply_button
                 break
             seen.add(widget)
-            assert widget.visibleRegion().boundingRect() == widget.rect(), (
-                type(dialog).__name__, modifier, widget, widget.visibleRegion().boundingRect())
+            expected = widget.rect()
+            if dialog.editor_scroll.widget().isAncestorOf(widget):
+                expected.setSize(expected.size().boundedTo(dialog.editor_scroll.viewport().size()))
+            visible = widget.visibleRegion().boundingRect()
+            assert visible == expected, (type(dialog).__name__, modifier, widget, visible, expected)
             QTest.keyClick(widget, Qt.Key.Key_Tab, modifier)
             QApplication.processEvents()
         assert required <= seen
@@ -182,6 +185,15 @@ def check_editors():
         assert bar.maximum() == 0 and view.height() > view.minimumHeight()
         check_short_window(dialog)
         check_keyboard_navigation(dialog, selectors)
+        # Reproduce horizontal overflow independently of platform font metrics.
+        body = dialog.editor_scroll.widget()
+        minimum = body.minimumWidth()
+        body.setMinimumWidth(dialog.editor_scroll.viewport().width() + 80)
+        app.processEvents()
+        assert dialog.editor_scroll.horizontalScrollBar().maximum() > 0
+        check_keyboard_navigation(dialog, selectors)
+        body.setMinimumWidth(minimum)
+        app.processEvents()
         click_action(dialog, dialog.apply_button)
         assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Accepted
         dialog.show()

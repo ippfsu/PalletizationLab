@@ -450,15 +450,17 @@ class ManualLayerDialog(QDialog):
         widget = self.focusWidget()
         scroll = self.editor_scroll
         if widget and scroll.widget().isAncestorOf(widget):
-            # A graphics view's input cursor may cover only part of the canvas.
             viewport = scroll.viewport()
-            top = widget.mapTo(viewport, QPoint()).y()
-            bottom = top + widget.height()
-            bar = scroll.verticalScrollBar()
-            if top < 0:
-                bar.setValue(bar.value() + top)
-            elif bottom > viewport.height():
-                bar.setValue(bar.value() + bottom - viewport.height())
+            origin = widget.mapTo(viewport, QPoint())
+            for bar, start, size, available in (
+                (scroll.horizontalScrollBar(), origin.x(), widget.width(), viewport.width()),
+                (scroll.verticalScrollBar(), origin.y(), widget.height(), viewport.height()),
+            ):
+                # Keep the leading edge visible even for controls wider than the viewport.
+                if start < 0 or size >= available:
+                    bar.setValue(bar.value() + start)
+                elif start + size > available:
+                    bar.setValue(bar.value() + start + size - available)
 
     def show_full_view(self):
         self.view.fit_content()
