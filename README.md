@@ -69,8 +69,10 @@ python -m pytest -q
 После установки зависимостей на Windows:
 
 ```powershell
-python -m PyInstaller --noconfirm --clean --windowed --onedir --name PalletizationLab --add-data "resources;resources" main.py
+python -m PyInstaller --noconfirm --clean --windowed --onedir --name PalletizationLab --icon resources/icons/pallet.ico --add-data "resources;resources" main.py
 ```
+
+В 10.19.21 значок приложения — две пачки на бирюзовой паллете. Проверьте его в Проводнике, в заголовке окна и на панели задач. Для запуска переносите всю папку `dist\PalletizationLab` вместе с `_internal`.
 
 Перед производственной сборкой необходимо дополнительно проверить включение Qt-плагинов и VTK runtime на чистой Windows-системе.
 

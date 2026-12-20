@@ -8,7 +8,7 @@ from pathlib import Path
 
 from shapely import box
 from PySide6.QtCore import QStandardPaths, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QTabWidget, QFileDialog, QMessageBox,
     QInputDialog, QDialog
@@ -846,6 +846,8 @@ class MainWindow(QMainWindow):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Palletization Lab")
+    icons = Path(__file__).resolve().parent / "resources" / "icons"
+    app.setWindowIcon(QIcon(str(icons / "pallet.ico")))
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
     if sys.argv[1:] == ["--check-runtime"]:
@@ -855,8 +857,8 @@ def main():
         from PySide6.QtGui import QPixmap
 
         check_production_documents()
-        icons = Path(__file__).resolve().parent / "resources" / "icons"
         if (not QtInteractor or pyvista.Box().n_cells != 6
+                or any(app.windowIcon().pixmap(size, size).isNull() for size in (16, 32, 256))
                 or any(QPixmap(str(icons / name)).isNull()
                        for name in ("spin_up.png", "spin_down.png"))):
             sys.exit(1)

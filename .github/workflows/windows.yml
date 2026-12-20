@@ -46,7 +46,7 @@ jobs:
       - name: Build Windows executable
         run: >-
           python -m PyInstaller --noconfirm --clean --windowed --onedir
-          --name PalletizationLab --add-data "resources;resources" main.py
+          --name PalletizationLab --icon resources/icons/pallet.ico --add-data "resources;resources" main.py
       - name: Check the executable runtime
         env:
           QT_QPA_PLATFORM: offscreen
