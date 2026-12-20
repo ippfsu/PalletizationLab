@@ -84,6 +84,12 @@ def _parallel_rows(project):
             and len({row.bundle.bundle_height_mm for row in project.order}) == 1)
 
 
+def _row_priority(row):
+    b = row.bundle
+    return (b.box_length_mm, b.box_width_mm, b.bundle_height_mm, row.kit,
+            row.per_kit, row.quantity, b.boxes_per_bundle, row.box_quantity,
+            b.mode, b.dxf_source or "", b.dxf_candidate_index, row.name)
+
 def pack(project, *, control, template=()):
     by_group = {}
     remaining = []
@@ -95,17 +101,10 @@ def pack(project, *, control, template=()):
     if len({project.order[p.item].group for p in template}) > 1:
         raise ValueError("На одной паллете разрешена только одна группа")
 
-    def priority(i):
-        row = project.order[i]
-        b = row.bundle
-        return (b.box_length_mm, b.box_width_mm, b.bundle_height_mm, row.kit,
-                row.per_kit, row.quantity, b.boxes_per_bundle, row.box_quantity,
-                b.mode, b.dxf_source or "", b.dxf_candidate_index, row.name)
-
     pallets = []
     for group in sorted(by_group):
         # Resolve equal scores independently of table order. Keep original IDs for display.
-        ids = sorted(by_group[group], key=priority, reverse=True)
+        ids = sorted(by_group[group], key=lambda i: _row_priority(project.order[i]), reverse=True)
         local = {i: j for j, i in enumerate(ids)}
         original = replace(project, pallet=project.group_pallet(group), order=[project.order[i] for i in ids])
         subset = search_heights(original)
@@ -233,6 +232,8 @@ def _pack_group(project, *, control, template, available=None, extra_deck_only=(
         if template and not project.auto_quantity:
             manual = {piece.item for piece in template}
             linked = {project.order[i].kit for i in manual} - {0}
+            if linked:
+                linked.add(0)  # Independent rows may fill gaps between kits.
             for i, row in enumerate(project.order):
                 if i not in manual and row.kit not in linked:
                     continue
@@ -402,27 +403,41 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
         strategies = ("volume", "grid", "height", "original", "area")
         if extras and not template and any(reserved):
             strategies += ("bridge", "bridge_grid", "bridge_y", "bridge_grid_y")
+        if (nested or extras) and any(reserved[i] for i in partial):
+            strategies += ("contour",)
+        requested = reserved.copy()
+        for i in extras:
+            requested[i] = max(reserved[i], capacity//volumes[i]) if auto else remaining[i]
+        for i in manual_loose:
+            requested[i] = stack_capacity[i] if auto else remaining[i]
+        # A trial may reserve only some copies of a kit. The last bundle
+        # is short only when this trial consumes the entire remaining row.
+        final_tops = {i: top for i, top in short_tops.items() if requested[i] == remaining[i]}
         for strategy in strategies:
-            pending = reserved.copy()
+            pending = requested.copy()
             needed = reserved.copy()
-            for i in extras:
-                pending[i] = max(reserved[i], capacity//volumes[i]) if auto else remaining[i]
-            for i in manual_loose:
-                pending[i] = stack_capacity[i] if auto else remaining[i]
-            # A trial may reserve only some copies of a kit. The last bundle
-            # is short only when this trial consumes the entire remaining row.
-            final_tops = {i: top for i, top in short_tops.items() if pending[i] == remaining[i]}
             current, surfaces = _columns(template, pending, needed, sizes, scale, root,
                                          base, limit, control, deck_only, final_tops)
             if any(needed[i] for i in manual):
                 return None
             if not any(pending[c[0]] for c in automatic):
                 return current
-            fixed = current
-            if nested:
-                current = fixed.copy()
+            if strategy == "contour":
+                # Rebuild surfaces around both fixed and nested columns so
+                # loose rows can still use the remaining deck and full tops.
+                from optimization.mixed_contours import complete_columns
+                missing = {i: n for i, n in enumerate(needed) if n}
+                added = complete_columns(project, current, missing, final_tops, control)
+                if not added:
+                    continue
+                pending = requested.copy()
+                needed = reserved.copy()
+                current, surfaces = _columns([*template, *added], pending, needed, sizes, scale, root,
+                                             base, limit, control, deck_only, final_tops)
+                if any(needed):
+                    continue
             short_heights = {i: ceil(Decimal(str(round(height, 9)))*scale) for i, (_, height) in final_tops.items()
-                             if i in partial}
+                             if i not in manual}
             for x, y, z, choice in _fill(root, base, limit, automatic, pending, False,
                                          strategy, control, priority=needed, surfaces=surfaces, deck_only=deck_only,
                                          columns=not template and project.optimization.layer_mode == "vertical",
@@ -440,21 +455,8 @@ def _pack_kits(project, groups, root, base, limit, choices, sizes, scale, quanti
                 score = volume, deck_area, -footprint_area(project, [current], control)
                 if best_score is None or score > best_score:
                     best, best_score = current, score
-                if volume >= capacity:
+                if (volume >= capacity and not partial) or (partial and len(current) == sum(requested)):
                     break
-        # Bounding rectangles can conceal a free notch. Retry the required
-        # columns only, keeping every manual placement in pallet coordinates.
-        if best is None and nested and any(reserved[i] for i in partial):
-            from optimization.mixed_contours import complete_columns
-            missing = {i: n for i, n in enumerate(reserved) if n and i not in manual}
-            added = complete_columns(project, fixed, missing, final_tops, control)
-            if added:
-                pending = [missing.get(i, 0) for i in range(len(reserved))]
-                needed = pending.copy()
-                placed, _ = _columns(added, pending, needed, sizes, scale, root,
-                                     base, limit, control, deck_only, final_tops)
-                if not any(needed):
-                    return fixed + placed
         return best
 
     try:
@@ -668,6 +670,7 @@ def repeat_current(project, pallets, number, template, *, control):
 
     group = project.order[template[0].item].group
     ids = [i for i, row in enumerate(project.order) if row.group == group]
+    ids.sort(key=lambda i: _row_priority(project.order[i]), reverse=True)
     local = {i: j for j, i in enumerate(ids)}
     if any(piece.item not in local for piece in template):
         raise ValueError("На одной паллете разрешена только одна группа.")

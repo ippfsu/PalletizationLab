@@ -116,7 +116,7 @@ def complete_columns(project, fixed, counts, short_tops, control):
                      round(p.base_height_mm + slots*search.heights[i] + short_tops[i][1], 9)
                      <= p.max_total_height_mm)
             for _ in range(max(1, (counts[i] - extra + slots - 1)//slots)):
-                col = search.place(i, columns, 0)
+                col = search.place(i, columns, 0, compact=True)
                 if col is None:
                     return None
                 columns.append(col)
@@ -164,7 +164,7 @@ class _Search:
             self._zones[key] = affinity.translate(option.zone, x, y)
         return self._zones[key]
 
-    def place(self, i, columns, seed):
+    def place(self, i, columns, seed, *, compact=False):
         if len(columns) >= 96:
             raise _BudgetReached
         free = self.width*self.depth - sum(c.zone.area for c in columns)
@@ -176,7 +176,14 @@ class _Search:
             poses = poses[seed:] + poses[:seed]
         for option in poses:
             self.control.checkpoint()
-            for x, y in _contacts(option.zone, columns, self.width, self.depth):
+            contacts = _contacts(option.zone, columns, self.width, self.depth)
+            if compact:
+                # Try open notches before consuming an empty deck rectangle.
+                _, _, w, h = option.bounds
+                contacts.sort(key=lambda pt: not any(
+                    pt[0] < c and pt[1] < d and pt[0]+w > a and pt[1]+h > b
+                    for a, b, c, d in (col.bounds for col in columns)))
+            for x, y in contacts:
                 self.checks += 1
                 if self.checks > 4000:
                     raise _BudgetReached

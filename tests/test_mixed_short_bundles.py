@@ -514,3 +514,29 @@ def test_missing_dxf_respects_mode_and_insets(tmp_path, mode, count):
     for deck in pallets:
         assert not MixedLayer(project, deck).validate().errors
         assert {(p.x, p.y) for p in deck if p.item == 0} == {(5, 10)}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("limit, expected", [(313, 2), (314, 1)])
+def test_two_partial_kits_with_loose_stock(tmp_path, nested, limit, expected):
+    rows = [OrderItem(str(i), 1, BundleSettings("rectangular", 100, 100, 10, 10), kit=k)
+            for i, k in enumerate([1, 1, 2, 2, 0])]
+    if nested:
+        rows[0] = profile(tmp_path/'angle', [(0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)])
+        rows[0].kit = 1
+        rows[0].bundle.boxes_per_bundle = rows[0].bundle.single_box_height_mm = 10
+        rows[1].bundle = BundleSettings("rectangular", 60, 60, 10, 10)
+    for row, boxes in zip(rows, [17, 13, 17, 14, 17]):
+        row.set_boxes(boxes)
+    project = Project(pallet=PalletSettings(400 if nested else 500, 100, 144, limit), order=rows)
+    template = [Piece(0, 0), Piece(100, 0, item=2)]
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0]*5
+    assert len(pallets) == expected
+    for n, deck in enumerate(pallets, 1):
+        assert Counter(p.item for p in deck) == {i: 2//expected for i in range(5)}
+        assert not MixedLayer(project, deck).validate().errors
+        updated, _ = repeat_current(project, pallets, n, template, control=SearchControl())
+        assert updated[n-1] == deck
+        assert updated == pallets
+    assert [s.boxes for s in mixed_pallets(project, pallets)] == ([78] if expected == 1 else [50, 28])
