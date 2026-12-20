@@ -94,7 +94,7 @@ def complete_columns(project, fixed, counts, short_tops, control):
     p = project.pallet
     dx, dy = p.max_overhang_mm, p.overhang_y
     layer = MixedLayer(project, fixed)
-    columns = []
+    fixed_columns = []
     for piece in layer.placements:
         control.checkpoint()
         material = layer.profile(replace(piece, x_mm=piece.x_mm+dx, y_mm=piece.y_mm+dy))
@@ -102,12 +102,14 @@ def complete_columns(project, fixed, counts, short_tops, control):
         zone = material.envelope if mode == "dxf_bounds" else Polygon(material.exterior)
         pose = Placement(piece.item, piece.x_mm+dx, piece.y_mm+dy, p.base_height_mm,
                          piece.rotated, piece.half_turned, piece.flipped)
-        columns.append(Column(pose, zone, 1, material))
+        fixed_columns.append(Column(pose, zone, 1, material))
 
     search = _Search(project, control)
-    added = []
-    try:
-        for i in sorted(counts, key=lambda i: search.volumes[i], reverse=True):
+
+    def attempt(order):
+        columns = fixed_columns.copy()
+        added = []
+        for i in order:
             slots = search.capacity[i]
             if not slots:
                 return None
@@ -122,9 +124,20 @@ def complete_columns(project, fixed, counts, short_tops, control):
                 columns.append(col)
                 pose = col.pose
                 added.append(Piece(pose.x-dx, pose.y-dy, pose.rotated, i, pose.half_turned, pose.flipped))
+        return added
+
+    try:
+        by_volume = sorted(counts, key=search.volumes.__getitem__, reverse=True)
+        result = attempt(by_volume)
+        if result is None and len(counts) > 1:
+            # A tall, narrow insert may have taken the only large notch.
+            # Retry from the fixed columns within the same search budget.
+            by_area = sorted(counts, key=lambda i: search.poses[i][0].zone.area, reverse=True)
+            if by_area != by_volume:
+                return attempt(by_area)
+        return result
     except _BudgetReached:
         return None
-    return added
 
 
 class _BudgetReached(Exception):

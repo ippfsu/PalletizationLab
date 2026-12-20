@@ -568,3 +568,55 @@ def test_partial_kits_with_different_ratios_and_heights(reverse, short, limit, c
         assert not MixedLayer(project, deck).validate().errors
         local = [piece for piece in template if amounts[piece.item]]
         assert repeat_current(project, pallets, n, local, control=SearchControl())[0] == pallets
+
+
+@pytest.mark.parametrize("flipped", [False, True])
+@pytest.mark.parametrize("half", [False, True])
+@pytest.mark.parametrize("limit", [313, 314])
+def test_rotated_kit_notches_roundtrip(tmp_path, flipped, half, limit):
+    from dataclasses import asdict
+    from storage.project_manager import load_project, save_project
+
+    rows = []
+    for kit, (leg, unit, height, boxes) in enumerate([(50, 2, 10, 17), (40, 3, 6, 28)], 1):
+        angle = profile(tmp_path/str(kit), [(0, 0), (120, 0), (120, leg), (leg, leg),
+                                           (leg, 100), (0, 100)])
+        angle.kit = kit
+        angle.per_kit = 1
+        angle.bundle.boxes_per_bundle = 10
+        angle.bundle.single_box_height_mm = 16
+        angle.set_boxes(10)
+        insert = OrderItem("Вставка", 1, BundleSettings("rectangular", 120-leg, 100-leg, height, 10),
+                           kit=kit, per_kit=unit)
+        insert.set_boxes(boxes)
+        rows.extend([angle, insert])
+    project = Project(pallet=PalletSettings(200, 120, 144, limit), order=rows)
+    template = (Piece(0, 0, True, 2, half, flipped), Piece(100, 0, True, 0, not half, not flipped))
+    pallets, rest = repeat_layer(project, template, control=SearchControl())
+    assert rest == [0]*4
+    assert len(pallets) == (1 if limit == 314 else 2)
+    project.results["mixed"] = seal(inputs(project, mixed=True), {
+        "pallets": [[astuple(p) for p in deck] for deck in pallets], "contacts": [None]*len(pallets),
+        "template": [asdict(piece) for piece in template], "number": 1})
+    path = save_project(project, tmp_path/'saved')
+    for folder in ('1', '2'):
+        (tmp_path/folder).rename(tmp_path/('offline'+folder))
+    restored, _ = load_project(path)
+    decks, saved, *_ = read_mixed(restored)
+    assert decks == pallets and saved == template
+    for piece in saved:
+        angle, = [p for deck in decks for p in deck if p.item == piece.item]
+        assert angle == Placement(piece.item, piece.x_mm, piece.y_mm, 144, True,
+                                  piece.half_turned, piece.flipped)
+    assert sorted((p.item, p.short_boxes) for deck in decks for p in deck if p.short_boxes) == [(1, 7), (3, 8)]
+    assert repeat_layer(restored, saved, control=SearchControl()) == (pallets, rest)
+    for n, deck in enumerate(decks, 1):
+        assert not MixedLayer(restored, deck).validate().errors
+        counts = Counter(p.item for p in deck)
+        assert counts[1] == counts[0]*2 and counts[3] == counts[2]*3
+        local = [piece for piece in saved if counts[piece.item]]
+        assert repeat_current(restored, decks, n, local, control=SearchControl())[0] == decks
+    sheets = list(mixed_pallets(restored, decks))
+    assert sum(s.boxes for s in sheets) == 65
+    if limit == 314:
+        assert sheets[0].height_mm == 314
