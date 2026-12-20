@@ -644,3 +644,33 @@ def test_negative_allowance_roundtrip(monkeypatch):
     assert page.max_overhang.value() == -20.5
     window.deleteLater()
     app.processEvents()
+
+
+def test_mixed_preview_matches_white_png_after_layer_and_strap_changes(monkeypatch):
+    from models.project import Project
+    from optimization.mixed import Placement
+    from optimization.search_control import SearchControl
+    from tests.test_mixed import item
+    from visualization.pallet_scene import mixed_scene
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setitem(sys.modules, "pyvistaqt", None)
+    window = MainWindow()
+    view = window.mixed_page.view
+    view.plotter = Mock()
+    project = Project(order=[item(400, 300, 200, 2), item(300, 300, 200, 1)])
+    scene = mixed_scene(project, [Placement(0, 0, 0, 144, False),
+                                  Placement(0, 0, 0, 344, False),
+                                  Placement(1, 400, 0, 144, False)], control=SearchControl())
+    view.show_pallet_scene(scene)
+    view.plotter.set_background.assert_called_once_with("white")
+    view.layer_selector.setValue(2)
+    view.plotter.reset_mock()
+    view.refresh_straps()
+    view.plotter.set_background.assert_called_once_with("white")
+    view.plotter.add_axes.assert_not_called()
+    assert view.layer_selector.value() == 2
+    assert not view.drawn_pallet.groups[1][2][0].GetVisibility()
+    assert not window.pallet_page.viewport.png_preview
+    window.close()

@@ -5,6 +5,9 @@ from math import cos, radians, sin
 import numpy as np
 
 
+PNG_BACKGROUND = "white"
+
+
 def rotate_camera(plotter, axis, degrees):
     """Orbit the camera about a fixed world axis through the focal point."""
     camera = plotter.camera
@@ -35,7 +38,7 @@ def export_pallet_png(plotter, filename, *, transparent, caption=None):
             axes.SetEnabled(False)
         if caption_visible:
             caption.SetVisibility(False)
-        plotter.set_background("white")
+        plotter.set_background(PNG_BACKGROUND)
         plotter.render()
         plotter.screenshot(filename, transparent_background=transparent, return_img=False)
     finally:

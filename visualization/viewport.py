@@ -16,7 +16,7 @@ from reports.names import export_name
 from visualization.pallet_scene import PalletScene
 from visualization.strap import STRAP_COLOR, bundle_meshes, straps_visible
 from visualization.wooden_pallet import add_pallet
-from visualization.view_controls import export_pallet_png, rotate_camera
+from visualization.view_controls import PNG_BACKGROUND, export_pallet_png, rotate_camera
 
 
 def _bundle_fill(color: str) -> str:
@@ -31,8 +31,9 @@ class LayerSelector(QSpinBox):
 
 
 class Viewport(QFrame):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, png_preview=False):
         super().__init__(parent)
+        self.png_preview = png_preview
         self.setFrameShape(QFrame.StyledPanel)
         self.setObjectName("palletViewport")
         self.setStyleSheet("QFrame#palletViewport { background:#202833; border:0; border-radius:6px; }")
@@ -142,8 +143,7 @@ class Viewport(QFrame):
         self.plotter.add_mesh(bundle.translate(origin), color=_bundle_fill("#d5dce3"), show_edges=True)
         if strap is not None:
             self.plotter.add_mesh(strap.translate(origin), color=STRAP_COLOR)
-        self.plotter.add_axes()
-        self.plotter.set_background("#202833")
+        _configure_view(self.plotter, self.png_preview)
         self.plotter.view_isometric()
         self.plotter.reset_camera()
 
@@ -156,7 +156,7 @@ class Viewport(QFrame):
             self._build_demo_scene(pv)
         elif self.drawn_pallet and any(b.size is not None for b in self.full_scene.batches):
             camera = self.plotter.camera.copy()
-            self.drawn_pallet = draw_pallet_scene(self.plotter, self.full_scene)
+            self.drawn_pallet = draw_pallet_scene(self.plotter, self.full_scene, png_preview=self.png_preview)
             if self.layer_selector.value():
                 self.show_layer(self.layer_selector.value())
             self.plotter.camera = camera
@@ -185,7 +185,7 @@ class Viewport(QFrame):
                 f"Пачек: {scene.bundle_count}; слоёв: {scene.layers}"
             )
             return
-        self.drawn_pallet = draw_pallet_scene(self.plotter, scene)
+        self.drawn_pallet = draw_pallet_scene(self.plotter, scene, png_preview=self.png_preview)
         self.controls.setVisible(True)
 
     def closeEvent(self, event):
@@ -236,7 +236,15 @@ def _caption_font():
     return None
 
 
-def draw_pallet_scene(plotter, scene, *, show_strap=None):
+def _configure_view(plotter, png_preview):
+    if png_preview:
+        plotter.set_background(PNG_BACKGROUND)
+    else:
+        plotter.add_axes()
+        plotter.set_background("#202833")
+
+
+def draw_pallet_scene(plotter, scene, *, show_strap=None, png_preview=False):
     """Submit each orientation as one instanced draw, then present one frame."""
     import pyvista as pv
     from vtkmodules.vtkRenderingCore import vtkActor, vtkGlyph3DMapper
@@ -279,11 +287,10 @@ def draw_pallet_scene(plotter, scene, *, show_strap=None):
         for actor in actors:
             plotter.add_actor(actor, reset_camera=False, render=False)
     caption = None
-    if scene.caption:
+    if scene.caption and not png_preview:
         caption = plotter.add_text(scene.caption, position="lower_left", font_size=9,
                                    color="white", font_file=_caption_font(), render=False)
-    plotter.add_axes()
-    plotter.set_background("#202833")
+    _configure_view(plotter, png_preview)
     plotter.view_isometric(render=False)
     plotter.reset_camera(render=False)
     plotter.render()

@@ -128,7 +128,7 @@ class MixedPage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.itemChanged.connect(self.rename)
         split.addWidget(self.table)
-        self.view = Viewport()
+        self.view = Viewport(png_preview=True)
         split.addWidget(self.view)
         split.setSizes([200, 500])
 
