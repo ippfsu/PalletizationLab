@@ -201,7 +201,8 @@ def check_error_cycle():
         wheel(dialog.view.viewport(), 120)
         zoom = dialog.view.transform().m11()
         dialog.locate.setFocus()
-        remaining = [(0, 0), (0, 1), (1, 0), (1, 1)]
+        errors = [(0, 0), (0, 1), (1, 0), (1, 1)]
+        remaining = errors.copy()
         while remaining:
             assert dialog.report.invalid == {(levels[i], j) for i, j in remaining}
             assert dialog.locate.isEnabled() and not dialog.apply_button.isEnabled()
@@ -227,6 +228,29 @@ def check_error_cycle():
         assert not dialog.report.invalid
         assert not dialog.warning.text() and not dialog.apply_button.toolTip()
         assert not dialog.locate.isEnabled() and dialog.apply_button.isEnabled()
+        # Navigation between edits must not change the selection saved for redo.
+        dialog.view.setFocus()
+        for key, steps in ((Qt.Key.Key_Z, reversed(range(len(errors)))),
+                           (Qt.Key.Key_Y, range(len(errors)))):
+            for step in steps:
+                QTest.keyClick(dialog.view, key, Qt.KeyboardModifier.ControlModifier)
+                QApplication.processEvents()
+                i, j = errors[step]
+                outstanding = errors[step + int(key == Qt.Key.Key_Y):]
+                assert selector.currentIndex() == i and dialog.report_z == levels[i]
+                assert dialog.selection == {j}, (type(dialog), key, step, dialog.selection)
+                assert dialog.report.invalid == {(levels[k], n) for k, n in outstanding}
+                assert dialog.invalid == {n for k, n in outstanding if k == i}
+                assert dialog.locate.isEnabled() == bool(outstanding)
+                assert dialog.apply_button.isEnabled() == (not outstanding)
+                assert dialog.apply_button.toolTip() == dialog.warning.text()
+                if outstanding:
+                    k, n = outstanding[0]
+                    assert f"({levels[k]:g} мм, пачка № {n+1})" in dialog.warning.text()
+                else:
+                    assert not dialog.warning.text()
+                assert dialog.view.transform().m11() == zoom
+        assert not dialog.redo_button.isEnabled()
         dialog.close()
 
 

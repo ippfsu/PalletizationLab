@@ -206,6 +206,7 @@ class ManualLayerDialog(QDialog):
         self.report = Report()
         self.report_z = 0
         self.invalid = set()
+        self.pending_history = None
         self.undo_stack = deque(maxlen=100)
         self.redo_stack = deque(maxlen=100)
         self.selected = None
@@ -856,11 +857,11 @@ class ManualLayerDialog(QDialog):
     def snapshot(self, all_levels=False):
         if all_levels:
             groups = tuple(tuple(level) for level in self.layer.groups)
-            return self.layer.z, groups, self.selection.copy(), self.layer.independent
-        return self.layer.z, tuple(self.layer.placements), self.selection.copy(), None
+            return groups, self.layer.independent
+        return tuple(self.layer.placements), None
 
     def remember(self, all_levels=False):
-        self.undo_stack.append(self.snapshot(all_levels))
+        self.pending_history = self.snapshot(all_levels), (self.layer.z, self.selection.copy())
         self.redo_stack.clear()
         self.view.drag_origin = None
 
@@ -868,17 +869,17 @@ class ManualLayerDialog(QDialog):
         if not source:
             return
         self.pending = self.view.drag_origin = None
-        level, placements, selected, independent = source.pop()
+        (placements, independent), before, after = source.pop()
+        level, selected = before
+        # A local snapshot must read the edited level even after navigation.
+        if independent is None:
+            self.layer.z = level
+        target.append((self.snapshot(all_levels=independent is not None), after, before))
         if independent is not None:
-            target.append(self.snapshot(all_levels=True))
             self.layer.z = level
             self.layer.independent = independent
             self.layer.groups = [list(group) for group in placements]
         else:
-            if level != self.layer.z:
-                self.layer.z = level
-                self.selected = None
-            target.append(self.snapshot())
             self.layer.placements[:] = placements
         self.selection = selected
         self.refresh_after_edit("Действие отменено." if source is self.undo_stack else "Действие повторено.")
@@ -943,6 +944,11 @@ class ManualLayerDialog(QDialog):
             self.view.fit_content()
 
     def refresh_after_edit(self, message):
+        if self.pending_history is not None:
+            # Capture the result before the next selection or level change.
+            snapshot, before = self.pending_history
+            self.undo_stack.append((snapshot, before, (self.layer.z, self.selection.copy())))
+            self.pending_history = None
         self.edit_message = message
         self.update_validation()
 
