@@ -89,6 +89,29 @@ def click_action(dialog, button):
     QApplication.processEvents()
 
 
+def check_keyboard_navigation(dialog, selectors):
+    cancel = dialog.actions.button(QDialogButtonBox.StandardButton.Cancel)
+    required = {cancel, dialog.view, dialog.x_field, dialog.y_field, dialog.step, *selectors}
+    zoom = dialog.view.transform().m11()
+    dialog.apply_button.setFocus()
+    QApplication.processEvents()
+    for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+        seen = set()
+        while True:
+            widget = QApplication.focusWidget()
+            assert widget is not None and dialog.isAncestorOf(widget)
+            if widget in seen:
+                assert widget is dialog.apply_button
+                break
+            seen.add(widget)
+            assert widget.visibleRegion().boundingRect() == widget.rect(), (
+                type(dialog).__name__, modifier, widget, widget.visibleRegion().boundingRect())
+            QTest.keyClick(widget, Qt.Key.Key_Tab, modifier)
+            QApplication.processEvents()
+        assert required <= seen
+        assert dialog.view.transform().m11() == zoom
+
+
 def check_editors():
     app = QApplication([])
     app.setStyle("Fusion")
@@ -158,6 +181,7 @@ def check_editors():
         app.processEvents()
         assert bar.maximum() == 0 and view.height() > view.minimumHeight()
         check_short_window(dialog)
+        check_keyboard_navigation(dialog, selectors)
         click_action(dialog, dialog.apply_button)
         assert not dialog.isVisible() and dialog.result() == QDialog.DialogCode.Accepted
         dialog.show()

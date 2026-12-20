@@ -3,7 +3,7 @@
 from collections import deque
 from dataclasses import replace
 
-from PySide6.QtCore import QRect, QRectF, Qt, QSignalBlocker
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QSignalBlocker, QTimer
 from PySide6.QtGui import QLinearGradient, QShortcut, QBrush, QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
@@ -438,6 +438,27 @@ class ManualLayerDialog(QDialog):
             p = self.layer.placements[index]
             self.layer.placements[index] = replace(p, x_mm=p.x_mm + dx, y_mm=p.y_mm + dy)
         self.refresh_after_edit("Положение изменено.")
+
+    def focusNextPrevChild(self, next_child):
+        moved = super().focusNextPrevChild(next_child)
+        if moved:
+            # Wait for the scroll area to finish its own focus handling.
+            QTimer.singleShot(0, self, self.reveal_focused_control)
+        return moved
+
+    def reveal_focused_control(self):
+        widget = self.focusWidget()
+        scroll = self.editor_scroll
+        if widget and scroll.widget().isAncestorOf(widget):
+            # A graphics view's input cursor may cover only part of the canvas.
+            viewport = scroll.viewport()
+            top = widget.mapTo(viewport, QPoint()).y()
+            bottom = top + widget.height()
+            bar = scroll.verticalScrollBar()
+            if top < 0:
+                bar.setValue(bar.value() + top)
+            elif bottom > viewport.height():
+                bar.setValue(bar.value() + bottom - viewport.height())
 
     def show_full_view(self):
         self.view.fit_content()
