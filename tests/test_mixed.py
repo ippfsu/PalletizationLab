@@ -236,3 +236,27 @@ def test_group_and_short_bundle_json():
     del data["order"][0]["group"], data["order"][0]["box_quantity"]
     row = Project.from_dict(data).order[0]
     assert row.group == 1 and row.boxes_for(row.quantity) == 40
+
+
+def test_one_rectangular_position_matches_single_preview():
+    from optimization.rectangular import optimize_rectangular
+    from visualization.box_order import trim_scene
+    from visualization.pallet_scene import prepare_pallet_scene
+
+    row = OrderItem("Пачка 4", 1, BundleSettings("rectangular", 423, 287, 10, 20))
+    row.set_boxes(2041)
+    project = Project(pallet=PalletSettings(1200, 800, 144, 1800), order=[row])
+    project.optimization.layer_mode = "bond"
+    variant = optimize_rectangular(
+        pallet_length_mm=1200, pallet_width_mm=800, base_height_mm=144,
+        max_total_height_mm=1800, bundle_length_mm=423, bundle_width_mm=287,
+        bundle_height_mm=200, boxes_per_bundle=20, layer_mode="bond")[0]
+    scene = prepare_pallet_scene(variant, control=SearchControl())
+    pallets, rest = pack(project, control=SearchControl())
+    assert rest == [0] and list(map(len, pallets)) == [48, 48, 7]
+    for pallet, boxes in zip(pallets, (960, 960, 121)):
+        preview = trim_scene(scene, boxes, 20)
+        expected = sorted((*origin, *batch.size) for batch in preview.batches for origin in batch.origins)
+        actual = sorted((p.x, p.y, p.z, *((287, 423) if p.rotated else (423, 287)),
+                         row.bundle.height_for(p.short_boxes)) for p in pallet)
+        assert actual == expected

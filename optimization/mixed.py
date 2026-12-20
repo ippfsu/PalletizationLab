@@ -90,6 +90,64 @@ def _row_priority(row):
             row.per_kit, row.quantity, b.boxes_per_bundle, row.box_quantity,
             b.mode, b.dxf_source or "", b.dxf_candidate_index, row.name)
 
+def _single_rectangles(project, current, control):
+    """Reuse the first single-product variant, including its preview origin and layer order."""
+    from optimization.balance import Balance
+    from optimization.rectangular import optimize_rectangular
+
+    row, = project.order
+    b, p, opt = row.bundle, project.pallet, project.optimization
+    width, depth = working_size(p.length_mm, p.width_mm, p.max_overhang_mm, p.overhang_y)
+    if (not current or p.base_height_mm + b.bundle_height_mm > p.max_total_height_mm
+            or width * depth / (b.box_length_mm * b.box_width_mm) > 25000):
+        return None
+    variants = optimize_rectangular(
+        pallet_length_mm=p.length_mm, pallet_width_mm=p.width_mm,
+        base_height_mm=p.base_height_mm, max_total_height_mm=p.max_total_height_mm,
+        bundle_length_mm=b.box_length_mm, bundle_width_mm=b.box_width_mm,
+        bundle_height_mm=b.bundle_height_mm, boxes_per_bundle=b.boxes_per_bundle,
+        max_overhang_mm=p.max_overhang_mm, width_overhang_mm=p.width_overhang_mm,
+        objective=opt.objective, layer_mode=opt.layer_mode, allow_capacity_loss=opt.allow_capacity_loss,
+        alternate_layers=opt.alternate_layers, minimum_support_percent=opt.minimum_support_percent,
+        control=control)
+    control.checkpoint()
+    if not variants:
+        return None
+    variant = variants[0]
+    capacity = variant.total_bundles
+    if not opt.allow_capacity_loss and any(len(pallet) > capacity for pallet in current):
+        return None
+    dx, dy = variant.display_offset()
+    count = capacity if project.auto_quantity else row.quantity
+    # trim_scene consumes orientation batches in order of first appearance.
+    shape_order = {}
+    pattern = []
+    for level, layer in enumerate(variant.layer_placements):
+        z = p.base_height_mm + level * b.bundle_height_mm
+        for pos in layer:
+            shape_order.setdefault(pos.rotated, len(shape_order))
+        for pos in sorted(layer, key=lambda pos: shape_order[pos.rotated]):
+            control.checkpoint()
+            pattern.append(Placement(0, round(pos.x_mm + dx, 9), round(pos.y_mm + dy, 9),
+                                     round(z, 9), pos.rotated, pos.half_turned))
+        if len(pattern) >= count:
+            break
+    pallets = []
+    for start in range(0, count, capacity):
+        control.checkpoint()
+        pallets.append(pattern[:count-start])
+    short = row.box_quantity % b.boxes_per_bundle
+    if not project.auto_quantity and short:
+        pallets[-1][-1] = replace(pallets[-1][-1], short_boxes=short)
+    if count % capacity and opt.layer_mode != "bond":
+        balance = Balance(project, control)
+        tail = balance.improve(pallets[-1])
+        if opt.layer_mode == "vertical":
+            tail = balance.spread_vertical(tail)
+        pallets[-1] = tail
+    return pallets
+
+
 def pack(project, *, control, template=()):
     by_group = {}
     remaining = []
@@ -123,7 +181,19 @@ def pack(project, *, control, template=()):
             trial, left = compare_contours(subset, result, rest, control)
             if not vertical or all(valid_columns(subset, pallet) for pallet in trial):
                 result, rest = trial, left
-        if not layer and not control.stop_reason:
+        uniform = None
+        if (not layer and len(ids) == 1 and modes == {"rectangular"}
+                and not subset.order[0].kit and not control.stop_reason):
+            try:
+                uniform = _single_rectangles(subset, result, control)
+            except SearchStopped:
+                if control.cancelled:
+                    raise
+        if uniform is not None:
+            result = uniform
+            if not subset.auto_quantity:
+                rest = [0]
+        elif not layer and not control.stop_reason:
             from optimization.balance import Balance
             balance = Balance(subset, control)
             parallel = _parallel_rows(subset)
