@@ -386,6 +386,8 @@ class ManualLayerDialog(QDialog):
         self.layer.z = index
         self.pending = self.selected = None
         self.refresh_after_edit("Серым показан предыдущий уровень.")
+        if self.single_level.hasFocus():
+            self._reveal_control(self.single_level)
 
     def copy_up(self):
         layer = self.layer

@@ -122,6 +122,24 @@ def check_keyboard_navigation(dialog, selectors, *, invalid=False):
         assert dialog.view.transform().m11() == zoom
 
 
+def check_level_switch(dialog, selector):
+    zoom = dialog.view.transform().m11()
+    selector.setFocus()
+    QApplication.processEvents()
+    scroll = dialog.editor_scroll
+    for key, index in ((Qt.Key.Key_Down, 1), (Qt.Key.Key_Up, 0)):
+        for bar in (scroll.verticalScrollBar(), scroll.horizontalScrollBar()):
+            bar.setValue(bar.maximum())
+        QTest.keyClick(selector, key)
+        QApplication.processEvents()
+        assert selector.currentIndex() == index
+        expected_z = selector.itemData(index) if isinstance(dialog, MixedDialog) else index
+        assert dialog.layer.z == expected_z
+        assert QApplication.focusWidget() is selector
+        assert selector.visibleRegion().boundingRect() == selector.rect()
+        assert dialog.view.transform().m11() == zoom
+
+
 def check_editors():
     app = QApplication([])
     app.setStyle("Fusion")
@@ -179,6 +197,8 @@ def check_editors():
             assert widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
         check_short_window(dialog)
         check_keyboard_navigation(dialog, selectors, invalid=True)
+        check_level_switch(dialog, selectors[-1])
+        dialog.select_all()
         click_action(dialog, dialog.apply_button)
         assert dialog.isVisible()
         dialog.resize(1092, 450)
@@ -200,6 +220,8 @@ def check_editors():
         body.setMinimumWidth(dialog.editor_scroll.viewport().width() + 80)
         app.processEvents()
         assert dialog.editor_scroll.horizontalScrollBar().maximum() > 0
+        check_level_switch(dialog, selectors[-1])
+        dialog.select_all()
         check_keyboard_navigation(dialog, selectors)
         body.setMinimumWidth(minimum)
         app.processEvents()

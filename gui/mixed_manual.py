@@ -159,6 +159,8 @@ class MixedDialog(ManualLayerDialog):
         self.layer.z = self.level.itemData(index)
         self.selected = self.pending = None
         self.refresh_after_edit("Серым показаны пачки снизу.")
+        if self.level.hasFocus():
+            self._reveal_control(self.level)
 
     def choose_type(self, index):
         self.layer.active_item = index
