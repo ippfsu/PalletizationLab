@@ -112,3 +112,58 @@ def test_batch_menu_defaults(window, monkeypatch, tmp_path):
     monkeypatch.setattr("gui.batch.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
     window.batch_action.trigger()
     assert len(list(tmp_path.glob("*/*.pdf"))) == len(list(tmp_path.glob("*/*.png"))) == 1
+
+
+def test_reopen_compacted_order_and_export(window, tmp_path, monkeypatch):
+    from models.project import BundleSettings, OrderItem
+
+    for i, (x, y) in enumerate([(381, 300), (381, 300), (160, 200)]):
+        row = OrderItem(f"Пачка {i+1}", 1, BundleSettings("rectangular", x, y, 10, 20))
+        row.set_boxes(971)
+        window.project.order.append(row)
+    window.project.optimization.alternate_layers = True
+    page = window.mixed_page
+    page.load()
+    page.calculate()
+    wait_for_calculation(window)
+    page.ranges.setCurrentIndex(1)
+    wait_for_calculation(window)
+    page.view.layer_selector.setValue(6)
+    window.calculate_truck()
+    wait_for_calculation(window)
+    expected = window.truck_page.result
+    assert expected.boxes == 2913
+    path = tmp_path / "2913.json"
+    window._save_to(path)
+    monkeypatch.setattr("main.QFileDialog.getOpenFileName", lambda *args: (str(path), ""))
+    other = MainWindow()
+    try:
+        other.open_project()
+        wait_for_calculation(other)
+        restored = other.mixed_page
+        assert restored.pallets == page.pallets
+        assert restored.shown == 2 and restored.view.layer_selector.value() == 6
+        assert other.truck_page.result == expected and truck_available(other, True)
+        options = Options(True, details=True, truck=True, png=True)
+        assert [(d.boxes, d.height_mm, scene.bundle_count, copies)
+                for d, scene, copies in groups(other, options)] == [
+                    (1271, 1744, 64, 1), (1642, 1544, 83, 1)]
+        folder = save_batch(other, tmp_path, options, lambda _: True)
+        files = list(folder.glob("*.pdf"))
+        assert len(files) == 3
+        pages = 0
+        covers = []
+        for path in files:
+            pdf = QPdfDocument()
+            assert pdf.load(str(path)) == QPdfDocument.Error.None_
+            pages += pdf.pageCount()
+            covers.append(pdf.getAllText(0).text())
+            pdf.close()
+        for boxes in (1271, 1642, 2913):
+            assert any(str(boxes) in text for text in covers)
+        images = list(folder.glob("*.png"))
+        assert len(images) == pages
+        assert all(not QImage(str(path)).isNull() for path in images)
+        assert restored.shown == 2 and restored.view.layer_selector.value() == 6
+    finally:
+        other.close()
