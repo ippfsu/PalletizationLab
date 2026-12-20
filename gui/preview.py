@@ -6,13 +6,15 @@ from PySide6.QtWidgets import (QDialog, QGraphicsScene, QGraphicsView, QHBoxLayo
                                QLabel, QMessageBox, QPushButton, QSpinBox, QVBoxLayout)
 
 from gui.pdf_export import documents
+from gui.support_confirmation import confirm_release
 from reports.printing import page_list, print_pages
 
 
 class Preview(QDialog):
-    def __init__(self, parent, title, pages):
+    def __init__(self, parent, title, pages, *, kind=None):
         super().__init__(parent)
         self.pages = pages
+        self.kind = kind
         self.setWindowTitle("Предварительный просмотр — " + title)
         self.resize(1040, 800)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint)
@@ -102,6 +104,8 @@ class Preview(QDialog):
     def print_dialog(self):
         if not self.print_button.isEnabled():
             return
+        if not confirm_release(self.parent(), self.kind, preview=self):
+            return
         printer = QPrinter(QPrinter.HighResolution)
         printer.setDocName(self.pages[0][0].title)
         layout = self.pages[0][0].page_layout()
@@ -124,7 +128,7 @@ class Preview(QDialog):
 
 def preview_dialog(window, kind, title):
     try:
-        dialog = Preview(window, title, page_list(documents(window, kind)))
+        dialog = Preview(window, title, page_list(documents(window, kind)), kind=kind)
     except Exception as exc:
         QMessageBox.warning(window, "Не удалось подготовить документ", str(exc))
         return

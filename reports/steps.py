@@ -18,6 +18,25 @@ from visualization.pallet_scene import mixed_color
 
 
 def installation(data, project):
+    """Strict check for callers requiring the configured support threshold."""
+    _validate(data, project, project.optimization.minimum_support_percent)
+    return data
+
+
+def support_issue(data, project):
+    """Production documents may flag positive contact, never a floating bundle."""
+    report = _validate(data, project, 0)
+    if report.minimum and report.minimum[0] + 1e-7 < project.optimization.minimum_support_percent:
+        return report.minimum
+
+
+def support_warning(issue, threshold):
+    percent, z = issue
+    return (f"Недостаточная опора {percent:.2f} % при требуемых {threshold:g} % "
+            f"на высоте {z:g} мм. Требуется согласование.")
+
+
+def _validate(data, project, threshold):
     """Earlier bottoms are at or below the target. An earlier prism blocking
     descent would therefore also intersect the final volume at the target.
     Checking final collisions suffices for vertical insertion without rotation.
@@ -60,10 +79,10 @@ def installation(data, project):
     if reduced != Counter(part.item for part in data.parts if part.short_boxes):
         raise ValueError("Проверьте места неполных пачек. Пересчитайте заказ.")
     report = validate(bodies, box(-gap, -gap_y, length+gap, width+gap_y), base,
-                      data.height_limit_mm or project.pallet.max_total_height_mm, project.optimization.minimum_support_percent)
+                      data.height_limit_mm or project.pallet.max_total_height_mm, threshold)
     if report.errors:
         raise ValueError(report.message())
-    return data
+    return report
 
 
 def _groups(view, levels):
@@ -110,7 +129,7 @@ def _step_words(count):
 
 
 def step_documents(data, project, *, copies=1, sheet=Sheet()):
-    data = installation(data, project)
+    issue = support_issue(data, project)
     view = TopView(data)
     levels = data.levels
     parts = {p.item: p for p in data.parts}
@@ -164,6 +183,8 @@ def step_documents(data, project, *, copies=1, sheet=Sheet()):
         if short:
             footer += "\nШтриховка — неполная пачка. Сверху ничего не ставить."
         footer += "\nПроверена геометрия укладки. Прочность и устойчивость требуют отдельной проверки." + warning
+        if issue:
+            footer += "\nВнимание! " + support_warning(issue, project.optimization.minimum_support_percent)
         doc = Document(f"{label} из {len(levels)}   /   {pallet}", subtitle,
                        [("Поз.", 1), ("Изделие", 3.6), ("Пачка, мм", 3.2), ("Кор./пач.", 1.7),
                         ("Пачек", 1.5), ("Коробок", 1.9)], rows,

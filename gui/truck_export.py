@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
 from reports.data import truck_data
+from gui.support_confirmation import confirm_release, truck_warning
 from reports.names import export_name
 from visualization.box_order import order_scene
 from optimization.search_control import SearchControl, SearchStopped
@@ -27,10 +28,12 @@ def production_card(window):
 
     truck = window.truck_page
     return truck_card(selected_truck(window), order=truck.box_order, order_loads=truck.order_loads,
-                      mixed=truck.mixed_source, sheet=window.sheet)
+                      mixed=truck.mixed_source, sheet=window.sheet, warning=truck_warning(window))
 
 
 def card_dialog(window):
+    if not confirm_release(window, "truck"):
+        return
     from gui.pallet_export import _sets_dialog, _save_set
 
     def save(window, parent, progress):
@@ -66,7 +69,7 @@ def export_report(window, path, progress):
 
         image = compose_report(report.project, report.dimensions_mm, report.layout, report.labels,
                                loads, picture,
-                               gap_mm=report.gap_mm)
+                               gap_mm=report.gap_mm, warning=truck_warning(window))
         if not progress.wasCanceled():
             save_report(image, path)
             window.statusBar().showMessage(f"Схема загрузки сохранена: {path}")
@@ -76,6 +79,8 @@ def export_report(window, path, progress):
 
 def export_dialog(window):
     if not window.truck_page.result or not window.truck_page.result.placements:
+        return
+    if not confirm_release(window, "truck"):
         return
     dialog = QFileDialog(window, "Экспорт загрузки автомобиля", "", "Изображение PNG (*.png)")
     dialog.setAcceptMode(QFileDialog.AcceptSave)

@@ -24,7 +24,7 @@ def render_pallet(plotter, scene):
                   pixels.shape[1]*3, QImage.Format_RGB888).copy()
 
 
-def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0):
+def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0, warning=""):
     length, width, height = dimensions
     count = len(loads)
     if not count:
@@ -36,7 +36,7 @@ def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0
     span = page_width-2*margin
     scale = min(span/length, 740/width)
     floor_width, floor_height = length*scale, width*scale
-    x0, y0 = (page_width-floor_width)/2, 184
+    x0, y0 = (page_width-floor_width)/2, 184 + (48 if warning else 0)
     start = int(y0+floor_height)+136
     tile_width = min(900, (span-24*(columns-1))//columns)
     tile_height = 556 if count <= 2 else 482
@@ -67,6 +67,8 @@ def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0
         text(QRectF(margin, 104, span, 46), summary, 29, color=muted)
         if gap_mm:
             text(QRectF(margin, 147, span, 34), f"Расстояние между паллетами: {gap_mm:g} мм", 24, color=muted)
+        if warning:
+            text(QRectF(margin, 184, span, 42), warning, 22, True, "#922b19")
         floor = QRectF(x0, y0, floor_width, floor_height)
         painter.fillRect(floor, QColor("#edf2f6"))
         for pos, index in zip(result.placements, labels):

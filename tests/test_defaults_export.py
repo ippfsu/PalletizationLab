@@ -309,8 +309,8 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     mixed.calculate()
     wait_for_calculation(window)
     pallets = deepcopy(mixed.pallets)
-    pallets[1] = [Placement(0, 77.5, 120, 144, True, True, True)]
-    template = (Piece(77.5, 120, True, 0, True, True),)
+    pallets[1] = [Placement(0, 77.5, 120, 144, True, True, False)]
+    template = (Piece(77.5, 120, True, 0, True, False),)
     mixed.run_layout(deepcopy(window.project), None, pallets, 2, template=template)
     wait_for_calculation(window)
     mixed.view.layer_selector.setValue(1)
@@ -340,7 +340,7 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     other.open_project()
     wait_for_calculation(other)
     restored = other.mixed_page
-    assert restored.pallets == [pallets[0], [Placement(0, 77.5, 120, 144, True, True, True, 7)]]
+    assert restored.pallets == [pallets[0], [Placement(0, 77.5, 120, 144, True, True, False, 7)]]
     assert restored.view.full_scene.batches[0].size[-1] == 70
     assert restored.contacts == contacts and restored.template == template
     assert restored.selector.value() == 2 and restored.view.layer_selector.value() == 1
@@ -364,7 +364,7 @@ def test_reopen_both_layouts_and_export_without_search(app, tmp_path, monkeypatc
     card = selected_mixed_card(restored)
     assert "№ 2" in card.title and card.pages[0].rows[-1].cells[-2:] == ("1", "7")
     assert "неполная" in card.pages[0].rows[0].cells[1]
-    assert "П —" in card.footer
+    assert "П —" not in card.footer
     export_report(other, tmp_path / "report.png", QProgressDialog())
     assert not QImage(str(tmp_path / "report.png")).isNull()
     other.pallet_page.pallet_length.setValue(1100)

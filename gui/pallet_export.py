@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 from models.kits import incomplete, requirements
 from reports.data import single_pallet, mixed_pallets
 from reports.mixed import mixed_card
+from reports.steps import support_issue, support_warning
+from gui.support_confirmation import confirm_release
 from reports.names import export_name
 from reports.pallet import pallet_card
 from reports.layers import layer_documents
@@ -90,10 +92,10 @@ def mixed_document(page, data, picture, level=1, copies=1):
     number = data.number
     counts = Counter(p.item for p in data.positions)
     warnings = [f"Неполный комплект № {kit}." for kit in incomplete(requirements(project), counts)]
-    contact = page.contacts[number-1]
+    issue = support_issue(data, project)
     threshold = project.optimization.minimum_support_percent
-    if contact and contact[0]*100 + 1e-7 < threshold:
-        warnings.append(f"Опора ниже {threshold:g} % на высоте {contact[1]:g} мм.")
+    if issue:
+        warnings.append(support_warning(issue, threshold))
     return mixed_card(data, picture, level=level, copies=copies,
                       group=project.order[data.parts[0].item].group, warning=" ".join(warnings),
                       sheet=page.window.sheet)
@@ -163,6 +165,8 @@ def layers_dialog(window):
 
 
 def steps_dialog(page):
+    if not confirm_release(page.window, "steps"):
+        return
     from reports.steps import step_documents
 
     def save(window, parent, progress):
@@ -192,6 +196,8 @@ def _sets_dialog(window, title, save):
 
 
 def mixed_dialog(page):
+    if not confirm_release(page.window, "mixed"):
+        return
     window = page.window
     title = f"Карта сборной паллеты № {page.shown}"
     try:

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from gui.pallet_export import check_mixed, mixed_document, order_data
 from gui.truck_export import selected_truck
+from gui.support_confirmation import confirm_release, truck_warning
 from optimization.search_control import SearchControl, SearchStopped
 from reports.data import mixed_pallets
 from reports.layers import layer_documents
@@ -154,7 +155,7 @@ def save_batch(window, parent, options, update):
                 snapshot = selected_truck(window)
                 snapshot = replace(snapshot, project=options.caption(snapshot.project))
                 write(label, [truck_card(snapshot, order=truck.box_order, order_loads=truck.order_loads,
-                                         mixed=options.mixed, sheet=window.sheet)], vehicle=True)
+                                         mixed=options.mixed, sheet=window.sheet, warning=truck_warning(window))], vehicle=True)
             check("Завершение экспорта")
         except ValueError as exc:
             raise ValueError(f"{label or base}. {exc}") from exc
@@ -216,6 +217,8 @@ def batch_dialog(window):
                           order.text().strip(), note.text().strip())
     finally:
         dialog.deleteLater()
+    if options.mixed and not confirm_release(window, "batch"):
+        return
     parent = QFileDialog.getExistingDirectory(window, "Папка для комплекта документов")
     if not parent:
         return

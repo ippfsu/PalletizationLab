@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
 from gui.pallet_export import selected_card, selected_data, selected_mixed_card, selected_mixed_data
 from gui.truck_export import production_card
+from gui.support_confirmation import confirm_release
 from reports.layers import layer_documents
 from reports.pdf import save_pdf
 from reports.names import export_name
@@ -64,6 +65,8 @@ def document_menu(window, file_menu, label, handler):
 
 
 def export_dialog(window, kind, title):
+    if not confirm_release(window, kind):
+        return
     dialog = QFileDialog(window, "Экспорт PDF", "", "Документ PDF (*.pdf)")
     dialog.setAcceptMode(QFileDialog.AcceptSave)
     dialog.setDefaultSuffix("pdf")

@@ -492,16 +492,16 @@ class MixedPage(QWidget):
                     ranges[-1] = (ranges[-1][0], number_in_order)
                 else:
                     ranges.append((number_in_order, number_in_order))
-                previous = signature
-                check = (local_edit or edited is not None or project.optimization.layer_mode == "bond"
-                         or any(project.order[i].bundle.mode != "rectangular" for i in per_pallet))
                 if saved_contacts is not None:
                     contact = saved_contacts[len(contacts)]
                 else:
-                    contact = support.minimum(pallet) if check else None
+                    contact = contacts[-1] if signature == previous else support.minimum(pallet)
+                previous = signature
                 contacts.append(contact)
                 measurements.append(balance.metrics(pallet))
-                if contact and contact[0]*100 + 1e-7 < project.optimization.minimum_support_percent:
+                if contact and contact[0] <= 0:
+                    blocked = blocked or f"Паллета № {number_in_order}. Нет опоры на высоте {contact[1]:g} мм."
+                elif contact and contact[0]*100 + 1e-7 < project.optimization.minimum_support_percent:
                     below.append(len(loads))
                 broken.update(incomplete(groups, per_pallet))
                 counts.update(per_pallet)
@@ -563,7 +563,11 @@ class MixedPage(QWidget):
                     self.view.layer_selector.setValue(restored["layer"])
                 if not self.blocked:
                     auto = project.auto_quantity and len({r.group for r in project.order}) == 1
-                    self.window.truck_page.set_mixed_loads(loads, auto)
+                    truck = self.window.truck_page
+                    truck.set_mixed_loads(loads, auto)
+                    if below:
+                        truck.source.setText(truck.source.text() +
+                                             f"\n⚠ Опора ниже {minimum:g} % на паллетах № {numbers}. Требуется согласование.")
 
         self.window.start_calculation("Сборный груз", calculate, done, prepare=prepare)
 
@@ -584,6 +588,8 @@ class MixedPage(QWidget):
             text += f" · перепад стопок {spread:.1f} мм"
         self.info.setToolTip("Смещение от центра паллеты рассчитано по фактическому объёму материала пачек. "
                              "Перепад показан для независимых стопок. Прочность и устойчивость не рассчитаны.")
+        if contact and contact[0]*100 + 1e-7 < self.snapshot.optimization.minimum_support_percent:
+            text = "⚠ Требуется согласование. " + text
         if self.blocked:
             text = "⚠ Только просмотр. " + self.blocked
             self.info.setToolTip(text)
@@ -606,7 +612,7 @@ class MixedPage(QWidget):
             start, _ = self.ranges.itemData(index)
             self.selector.setValue(start)
 
-    def select(self, number):
+    def select(self, number, *, elevation=None):
         if not self.pallets:
             return
 
@@ -622,6 +628,9 @@ class MixedPage(QWidget):
 
         def done(_, reason, scene):
             self.display(number, scene)
+            if elevation is not None:
+                level = min(range(scene.layers), key=lambda i: abs(scene.elevations[i] - elevation))
+                self.view.layer_selector.setValue(level + 1)
             restore()
 
         self.window.start_calculation("Просмотр паллеты", None, done, prepare=prepare)

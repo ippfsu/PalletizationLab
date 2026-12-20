@@ -57,7 +57,7 @@ def _plan(data):
     return draw
 
 
-def truck_card(data, *, order=None, order_loads=(), mixed=False, sheet=Sheet()):
+def truck_card(data, *, order=None, order_loads=(), mixed=False, sheet=Sheet(), warning=""):
     layout = data.layout
     if not data.labels or len(data.labels) != len(layout.placements):
         raise ValueError("Проверьте расчёт загрузки автомобиля.")
@@ -103,6 +103,8 @@ def truck_card(data, *, order=None, order_loads=(), mixed=False, sheet=Sheet()):
               "Тёмная линия отмечает сторону длины. Габариты указаны с грузом до поворота.")
     if mixed:
         footer += "\nОстаток учитывает только сформированные паллеты. Высоты взяты из расчёта сборного груза."
+    if warning:
+        footer += "\nВнимание! " + warning
     return Document("Загрузка автомобиля", summary,
                     [("Тип", 1), ("Паллеты", 4), ("Д × Ш × В, мм", 4), ("Паллет", 1.7),
                      ("Коробок на паллете", 2.8), ("Всего коробок", 2.4)], rows,
