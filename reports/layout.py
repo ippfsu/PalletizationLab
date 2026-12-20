@@ -45,7 +45,33 @@ def _height(text, width, font):
     return _measure(text, width, font)[0]
 
 
-class Document:
+class SheetDocument:
+    """Common PDF layout and raster output for documents with a paint method."""
+
+    def page_layout(self):
+        """PDF and print targets use the same physical sheet and internal margins as PNG."""
+        size = QPageSize.A4 if self.sheet.paper == "A4" else QPageSize.A3
+        orientation = QPageLayout.Landscape if self.width > self.height else QPageLayout.Portrait
+        return QPageLayout(QPageSize(size), orientation, QMarginsF(), QPageLayout.Millimeter)
+
+    def image(self, index, dpi=300, *, numbering=None):
+        if not 72 <= dpi <= 600:
+            raise ValueError("Разрешение должно быть от 72 до 600 dpi.")
+        image = QImage(round(self.width*dpi/254), round(self.height*dpi/254), QImage.Format_RGB32)
+        if image.isNull():
+            raise MemoryError("Недостаточно памяти для страницы.")
+        image.fill(Qt.white)
+        image.setDotsPerMeterX(round(dpi / 0.0254))
+        image.setDotsPerMeterY(round(dpi / 0.0254))
+        painter = QPainter(image)
+        try:
+            self.paint(painter, index, QRectF(image.rect()), numbering=numbering)
+        finally:
+            painter.end()
+        return image
+
+
+class Document(SheetDocument):
     """Optional first-page drawing followed by a table with repeating headers."""
 
     def __init__(self, title, project, columns, rows, *, paper="A4", orientation="auto",
@@ -169,25 +195,3 @@ class Document:
                  f"Лист {number} из {total}", self.small_font, styles.INK, Qt.AlignRight)
         finally:
             painter.restore()
-
-    def page_layout(self):
-        """PDF and print targets use the same physical sheet and internal margins as PNG."""
-        size = QPageSize.A4 if self.sheet.paper == "A4" else QPageSize.A3
-        orientation = QPageLayout.Landscape if self.width > self.height else QPageLayout.Portrait
-        return QPageLayout(QPageSize(size), orientation, QMarginsF(), QPageLayout.Millimeter)
-
-    def image(self, index, dpi=300, *, numbering=None):
-        if not 72 <= dpi <= 600:
-            raise ValueError("Разрешение должно быть от 72 до 600 dpi.")
-        image = QImage(round(self.width*dpi/254), round(self.height*dpi/254), QImage.Format_RGB32)
-        if image.isNull():
-            raise MemoryError("Недостаточно памяти для страницы.")
-        image.fill(Qt.white)
-        image.setDotsPerMeterX(round(dpi / 0.0254))
-        image.setDotsPerMeterY(round(dpi / 0.0254))
-        painter = QPainter(image)
-        try:
-            self.paint(painter, index, QRectF(image.rect()), numbering=numbering)
-        finally:
-            painter.end()
-        return image

@@ -30,7 +30,7 @@ def render_pallet(plotter, scene):
                   pixels.shape[1]*3, QImage.Format_RGB888).copy()
 
 
-def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0, warning="", pallet_rect=None):
+def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0, warning="", pallet_rect=None, sheet=None):
     length, width, height = dimensions
     count = len(loads)
     if not count:
@@ -121,6 +121,9 @@ def compose_report(name, dimensions, result, labels, loads, picture, *, gap_mm=0
             painter.drawImage(target, thumb)
     finally:
         painter.end()
+    if sheet is not None:
+        from reports.truck_overview import TruckOverview
+        return TruckOverview(image, sheet, start, rows, tile_height+26)
     return image
 
 

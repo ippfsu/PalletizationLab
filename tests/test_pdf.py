@@ -80,7 +80,7 @@ def test_pdf_menu_and_selection(app, tmp_path, monkeypatch, check_numbering):
     menu = window.pdf_menu
     menu.aboutToShow.emit()
     actions = {a.data(): a for a in menu.actions() if not a.isSeparator()}
-    assert len(actions) == 7 and not any(a.isEnabled() for a in actions.values())
+    assert len(actions) == 8 and not any(a.isEnabled() for a in actions.values())
     page = window.pallet_page
     page.box_quantity.setValue(2753)
     window.calculate_pallet()
@@ -108,9 +108,15 @@ def test_pdf_menu_and_selection(app, tmp_path, monkeypatch, check_numbering):
     assert actions["truck"].isEnabled()
     assert save_pdf(path, documents(window, "truck"))
     verify_pdf(path, [(1191, 842)], check_numbering)
+    from unittest.mock import MagicMock
+    monkeypatch.setattr("pyvista.Plotter", MagicMock())
+    monkeypatch.setattr("gui.truck_export.render_pallet", lambda *_: image)
+    assert actions["truck_overview"].isEnabled()
+    actions["truck_overview"].trigger()
+    verify_pdf(path, [(1191, 842)], check_numbering)
     window.truck_page.gap.setValue(20)
     menu.aboutToShow.emit()
-    assert not actions["truck"].isEnabled()
+    assert not actions["truck"].isEnabled() and not actions["truck_overview"].isEnabled()
     window.close()
 
 
@@ -143,3 +149,29 @@ def test_packaged_production_documents(app):
     from visualization.render_check import check_production_documents
 
     check_production_documents()
+
+
+def test_overview_repeats_header_and_keeps_card_rows(app, tmp_path, check_numbering):
+    from PySide6.QtCore import Qt
+    from reports.truck_overview import TruckOverview
+
+    image = QImage(2100, 2240, QImage.Format_RGB32)
+    image.fill(Qt.white)
+    painter = QPainter(image)
+    painter.fillRect(0, 0, 2100, 700, Qt.yellow)
+    colors = [Qt.red, Qt.green, Qt.blue]
+    for i, color in enumerate(colors):
+        painter.fillRect(0, 700+i*500, 2100, 500, color)
+    painter.end()
+    doc = TruckOverview(image, Sheet(), 700, 3, 500)
+    assert len(doc.pages) == 3
+    for i, color in enumerate(colors):
+        page = doc.image(i, dpi=72)
+        assert page.pixelColor(300, 100) == Qt.yellow
+        assert page.pixelColor(300, 400) == color
+    check_numbering.clear()
+    path = tmp_path / "Обзор.pdf"
+    assert save_pdf(path, [doc])
+    verify_pdf(path, [(842, 595)]*3, check_numbering)
+    portrait = TruckOverview(image, Sheet("A4", "portrait"), 700, 3, 500)
+    assert len(portrait.pages) == 1

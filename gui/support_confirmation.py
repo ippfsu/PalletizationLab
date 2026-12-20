@@ -7,7 +7,7 @@ from storage.results import inputs
 
 
 def issues(window, kind):
-    if kind == "truck":
+    if kind in ("truck", "truck_overview"):
         truck = window.truck_page
         if not truck.mixed_source:
             return []

@@ -445,11 +445,11 @@ class TruckWorkspace(QWidget):
     def show_report(self):
         if not self.isVisible() or not self.export.isEnabled() or self.preview_attempted:
             return
-        from gui.truck_export import report_image
+        from gui.truck_export import truck_overview
         self.preview_attempted = True
         rects = []
         try:
-            image = report_image(self.window(), pallet_rect=rects.append)
+            image = truck_overview(self.window(), pallet_rect=rects.append)
             self.plan.show_report(image, rects)
         except Exception as exc:
             self.summary.setText(self.summary.text() + f"\nНе удалось показать 3D-схему: {exc}")

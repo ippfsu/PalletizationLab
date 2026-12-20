@@ -43,7 +43,7 @@ def card_dialog(window):
     _sets_dialog(window, "Папка для карты загрузки автомобиля", save)
 
 
-def report_image(window, update=None, *, project=None, pallet_rect=None):
+def truck_overview(window, update=None, *, project=None, pallet_rect=None, sheet=None):
     """Build the same overview for the workspace and both PNG export paths."""
     import pyvista as pv
 
@@ -67,7 +67,7 @@ def report_image(window, update=None, *, project=None, pallet_rect=None):
 
         return compose_report(project or report.project, report.dimensions_mm, report.layout,
                               report.labels, loads, picture, gap_mm=report.gap_mm,
-                              warning=warning, pallet_rect=pallet_rect)
+                              warning=warning, pallet_rect=pallet_rect, sheet=sheet)
     finally:
         plotter.close()
 
@@ -80,7 +80,7 @@ def export_report(window, path, progress):
         if progress.wasCanceled():
             raise SearchStopped
 
-    image = report_image(window, update)
+    image = truck_overview(window, update)
     if not progress.wasCanceled():
         save_report(image, path)
         window.statusBar().showMessage(f"Схема загрузки сохранена: {path}")

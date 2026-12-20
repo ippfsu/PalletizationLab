@@ -22,7 +22,7 @@ def test_preview_menu_and_cancel(app, monkeypatch):
     menu = window.preview_menu
     menu.aboutToShow.emit()
     actions = {a.data(): a for a in menu.actions() if not a.isSeparator()}
-    assert len(actions) == 7 and not any(a.isEnabled() for a in actions.values())
+    assert len(actions) == 8 and not any(a.isEnabled() for a in actions.values())
     window.pallet_page.box_quantity.setValue(2753)
     window.calculate_pallet()
     wait_for_calculation(window)

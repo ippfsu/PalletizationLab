@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
 
 from gui.pallet_export import selected_card, selected_data, selected_mixed_card, selected_mixed_data
-from gui.truck_export import production_card
+from gui.truck_export import production_card, truck_overview
 from gui.support_confirmation import confirm_release
 from reports.layers import layer_documents
 from reports.pdf import save_pdf
@@ -14,7 +14,9 @@ from reports.steps import step_documents
 
 
 def documents(window, kind):
-    if kind == "truck":
+    if kind == "truck_overview":
+        yield truck_overview(window, sheet=window.sheet)
+    elif kind == "truck":
         yield production_card(window)
     elif kind in ("single", "layers", "single_set"):
         if kind != "layers":
@@ -45,6 +47,7 @@ def document_menu(window, file_menu, label, handler):
         ("steps", "Шаги укладки сборной паллеты", mixed.export_steps),
         ("mixed_set", "Карта и шаги укладки сборной паллеты", mixed.export_steps),
         ("truck", "Карта загрузки автомобиля", window.truck_page.export_card),
+        ("truck_overview", "Схема загрузки автомобиля с 3D-видами", window.truck_page.export),
     ]
     actions = []
     for kind, title, button in entries:
