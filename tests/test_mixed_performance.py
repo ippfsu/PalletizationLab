@@ -11,8 +11,10 @@ from optimization.search_control import SearchControl, SearchStopped
 from tests.test_mixed import item
 
 
-def test_repeated_pallets_and_partial_tail(monkeypatch):
-    project = Project(pallet=PalletSettings(200, 100, 10, 110), order=[item(100, 100, 100, 9)])
+@pytest.mark.parametrize("counts, expected_calls", [((9,), [1]), ((8, 1), [2, 1])])
+def test_repeated_pallets_and_partial_tail(monkeypatch, counts, expected_calls):
+    project = Project(pallet=PalletSettings(200, 100, 10, 110),
+                      order=[item(100, 100, 100, n) for n in counts])
     calls = []
     original = Balance.improve
 
@@ -22,8 +24,9 @@ def test_repeated_pallets_and_partial_tail(monkeypatch):
 
     monkeypatch.setattr(Balance, "improve", counted)
     pallets, rest = pack(project, control=SearchControl())
-    assert calls == [2, 1]
-    assert rest == [0] and list(map(len, pallets)) == [2, 2, 2, 2, 1]
+    # A single-product full pallet already uses the centered single-pallet pattern.
+    assert calls == expected_calls
+    assert rest == [0] * len(counts) and list(map(len, pallets)) == [2, 2, 2, 2, 1]
     assert pallets[0] == pallets[1] and pallets[0] is not pallets[1]
 
 
