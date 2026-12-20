@@ -128,8 +128,9 @@ def _single_rectangles(project, current, control):
             shape_order.setdefault(pos.rotated, len(shape_order))
         for pos in sorted(layer, key=lambda pos: shape_order[pos.rotated]):
             control.checkpoint()
+            # Plain rectangles have no directional marking. Keep identical layers grouped in reports.
             pattern.append(Placement(0, round(pos.x_mm + dx, 9), round(pos.y_mm + dy, 9),
-                                     round(z, 9), pos.rotated, pos.half_turned))
+                                     round(z, 9), pos.rotated))
         if len(pattern) >= count:
             break
     pallets = []
