@@ -135,7 +135,7 @@ def save_batch(window, parent, options, update):
                     save_report(doc.image(index, numbering=(number, total)),
                                 folder / (export_name(base, page) + ".png"))
 
-    base = order_name(window.project.name)
+    base = order_name(window.export_project_name)
     label = None
     with TemporaryDirectory(dir=parent) as tmp:
         folder = Path(tmp) / "reports"
@@ -191,7 +191,8 @@ def batch_dialog(window):
             source.addItem(title, mixed)
     if not source.count():
         dialog.deleteLater()
-        QMessageBox.information(window, "Пакетный экспорт", "Сначала рассчитайте паллеты.")
+        QMessageBox.information(window, "Пакетный экспорт",
+                                window.mixed_page.blocked or "Сначала рассчитайте паллеты.")
         return
     form.addRow("Расчёт", source)
     form.addRow(QLabel("Все рассчитанные паллеты. Одинаковые подряд объединяются.\n"
@@ -204,8 +205,10 @@ def batch_dialog(window):
     def refresh():
         overview.setChecked(False)
         truck.setChecked(False)
-        truck.setEnabled(truck_available(window, source.currentData()))
-        overview.setEnabled(truck.isEnabled())
+        available = truck_available(window, source.currentData())
+        for option in (truck, overview):
+            option.setEnabled(available)
+            option.setToolTip("" if available else "Рассчитайте загрузку автомобиля для выбранного расчёта.")
 
     source.currentIndexChanged.connect(refresh)
     refresh()

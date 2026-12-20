@@ -155,7 +155,7 @@ class MainWindow(QMainWindow):
             file_menu.addAction(action)
         from gui.batch import batch_dialog
         from gui.page_setup import configure
-        from gui.pdf_export import document_menu, export_dialog
+        from gui.pdf_export import document_menu, export_dialog, png_dialog
         from gui.preview import preview_dialog
         from reports.layout import Sheet
 
@@ -164,9 +164,7 @@ class MainWindow(QMainWindow):
         self.sheet_action = file_menu.addAction("Параметры листа…")
         self.sheet_action.triggered.connect(lambda: configure(self))
         self.preview_menu = document_menu(self, file_menu, "Просмотр и печать", preview_dialog)
-        self.png_menu = file_menu.addMenu("Экспорт PNG")
-        self.png_menu.addAction(self.truck_page.export)
-        self.png_menu.addAction(self.truck_page.export_card)
+        self.png_menu = document_menu(self, file_menu, "Экспорт PNG", png_dialog)
         self.pdf_menu = document_menu(self, file_menu, "Экспорт PDF", export_dialog)
         self.batch_action = file_menu.addAction("Пакетный экспорт…")
         self.batch_action.triggered.connect(lambda: batch_dialog(self))
@@ -842,6 +840,10 @@ class MainWindow(QMainWindow):
             self.project.bundle.dxf_source = self.dxf_path
         self._update_title()
         self.statusBar().showMessage(f"Проект сохранён: {output}")
+
+    @property
+    def export_project_name(self):
+        return self.project_file.stem if self.project_file else self.project.name
 
     def _update_title(self):
         name = self.project.name.strip() or "Новый проект"
