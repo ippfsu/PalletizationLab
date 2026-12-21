@@ -487,6 +487,17 @@ def optimize_rectangular(*, pallet_length_mm: float, pallet_width_mm: float,
     if objective == "max_density":
         variants.sort(key=lambda v: (-(v.fill_percent - 150.0 * v.overhang_area_mm2 / pallet_area),
                                      -v.total_bundles, v.footprint_area, v.max_overhang_mm, v.complexity))
+    elif not alternate_layers:
+        # The truck must accommodate both the deck and the centred load.
+        def stack_key(variant):
+            x, y, right, back = variant.envelope()
+            length = max(pl, right - x)
+            width = max(pw, back - y)
+            overhang = max(length - pl, width - pw) / 2
+            return (-variant.total_boxes, round(length * width, 6), overhang,
+                    variant.footprint_area, variant.complexity)
+
+        variants.sort(key=stack_key)
     else:
         variants.sort(key=lambda v: (-(v.total_bundles - 1.5 * v.overhang_area_mm2 * v.layers / bundle_area),
                                      -v.total_boxes, -v.fill_percent, v.footprint_area, v.max_overhang_mm, v.complexity))

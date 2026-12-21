@@ -4,7 +4,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QCheckBox,
                                QLabel, QTableWidget, QTableWidgetItem, QMessageBox,
@@ -74,6 +74,12 @@ class MixedPage(QWidget):
             button.clicked.connect(lambda checked=False, callback=fn: callback())
             bar.addWidget(button)
         self.auto = QCheckBox("Автоподбор по паллете на группу")
+        self.auto.setToolTip(
+            "Для каждой группы программа подбирает полные пачки,\n"
+            "чтобы максимально заполнить одну паллету.\n"
+            "Количество коробок в заказе при этом не учитывается.\n"
+            "Чтобы рассчитать точный заказ, снимите флажок."
+        )
         self.auto.toggled.connect(self.toggle)
         bar.addWidget(self.auto)
         self.selector = NoWheelSpinBox()
@@ -358,6 +364,13 @@ class MixedPage(QWidget):
         from gui.pallet_export import mixed_dialog
         mixed_dialog(self)
 
+    # Default item data holds pallet ranges used by batch export.
+    GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
+
+    def add_group_choice(self, group, span=None):
+        self.ranges.addItem(f"Группа № {group}", span)
+        self.ranges.setItemData(self.ranges.count() - 1, group, self.GROUP_ROLE)
+
     def reset_result(self):
         self.export_card.setEnabled(False)
         self.export_steps.setEnabled(False)
@@ -368,9 +381,21 @@ class MixedPage(QWidget):
         self.template = ()
         self.repeat_saved.hide()
         self.selector.hide()
+        auto = self.auto.isChecked()
+        self.ranges.setAccessibleName("Выбор группы" if auto else "Выбор паллеты")
+        self.ranges.setPlaceholderText("Выберите группу" if auto else "Выберите паллету")
+        self.ranges.setToolTip("Выберите группу для просмотра после расчёта. Рассчитываются все группы."
+                               if auto else "Выберите паллету или диапазон одинаковых паллет.")
         with QSignalBlocker(self.ranges):
+            selected = self.ranges.currentData(self.GROUP_ROLE)
             self.ranges.clear()
-        self.ranges.setEnabled(False)
+            if auto:
+                groups = sorted({row.group for row in self.rows})
+                for group in groups:
+                    self.add_group_choice(group)
+                if groups:
+                    self.ranges.setCurrentIndex(groups.index(selected) if selected in groups else 0)
+        self.ranges.setEnabled(self.ranges.count() > 1)
         self.info.setToolTip("")
         self.info.setText("Для позиций с DXF выберите способ укладки в столбце «Геометрия».")
         for i in range(len(self.rows)):
@@ -385,7 +410,7 @@ class MixedPage(QWidget):
             return
         project = deepcopy(self.window._collect_from_widgets())
 
-        self.run_layout(project, partial(pack, project))
+        self.run_layout(project, partial(pack, project), preview_group=self.ranges.currentData(self.GROUP_ROLE))
 
     def edit(self):
         if not self.rows:
@@ -435,7 +460,7 @@ class MixedPage(QWidget):
                         restored=data, saved_contacts=contacts)
 
     def run_layout(self, project, calculate, edited=None, number=1, *, template=(),
-                   restored=None, saved_contacts=None, local_edit=False):
+                   restored=None, saved_contacts=None, local_edit=False, preview_group=None):
         prior_pallets = self.pallets or [[]]
 
         def prepare(result, *, control):
@@ -505,7 +530,11 @@ class MixedPage(QWidget):
                     below.append(len(loads))
                 broken.update(incomplete(groups, per_pallet))
                 counts.update(per_pallet)
-            scene = mixed_scene(project, pallets[number-1], control=control) if pallets else None
+            selected = number
+            if preview_group is not None:
+                selected = next((i for i, pallet in enumerate(pallets, 1)
+                                 if project.order[pallet[0].item].group == preview_group), 1)
+            scene = mixed_scene(project, pallets[selected-1], control=control) if pallets else None
             messages = []
             for key, group in groups.items():
                 if key in broken:
@@ -521,7 +550,7 @@ class MixedPage(QWidget):
                             reason = "нет полного набора"
                         messages.append(f"№{key} — остаток {sum(left.values())} пач. ({reason})")
             return (pallets, scene, counts, loads, messages, contacts, below,
-                    inputs(project, mixed=True), ranges, measurements, blocked)
+                    inputs(project, mixed=True), ranges, measurements, blocked, selected)
 
         def done(result, reason, prepared):
             if prepared is None:
@@ -530,7 +559,7 @@ class MixedPage(QWidget):
             self.reset_result()
             self.snapshot = project
             (self.pallets, scene, counts, loads, messages, self.contacts, below,
-             self.input_key, ranges, self.measurements, self.blocked) = prepared
+             self.input_key, ranges, self.measurements, self.blocked, number) = prepared
             self.template = template
             self.repeat_saved.setVisible(bool(template))
             self.reason = reason = restored["reason"] if restored else reason
@@ -538,7 +567,12 @@ class MixedPage(QWidget):
                 self.selector.setMaximum(max(1, len(self.pallets)))
                 self.selector.setValue(number)
             with QSignalBlocker(self.ranges):
+                self.ranges.clear()
                 for start, end in ranges:
+                    if project.auto_quantity:
+                        group = project.order[self.pallets[start-1][0].item].group
+                        self.add_group_choice(group, (start, end))
+                        continue
                     label = str(start) if start == end else f"{start}–{end}"
                     self.ranges.addItem(f"Паллета {label}", (start, end))
             self.ranges.setEnabled(len(ranges) > 1)
@@ -608,7 +642,7 @@ class MixedPage(QWidget):
                 break
 
     def choose_range(self, index):
-        if index >= 0:
+        if index >= 0 and self.pallets:
             start, _ = self.ranges.itemData(index)
             self.selector.setValue(start)
 

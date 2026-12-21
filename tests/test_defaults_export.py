@@ -867,3 +867,58 @@ def test_title_tracks_project_file_and_active_tab(app, tmp_path, monkeypatch):
         assert "Смена Б" not in window.windowTitle()
     finally:
         window.close()
+
+
+def test_compact_vertical_order_is_selected_first(app):
+    window = MainWindow()
+    page = window.pallet_page
+    page.box_length.setValue(286)
+    page.box_width.setValue(253)
+    page.box_quantity.setValue(800)
+    page.max_overhang.setValue(100)
+    page.layer_mode.setCurrentIndex(page.layer_mode.findData("vertical"))
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    assert page.variant_selector.currentIndex() == 0
+    assert window.box_plan.pallet_count == 1
+    load = window.box_plan.last
+    assert (load.length_mm, load.width_mm, load.height_mm, load.boxes) == (1265, 858, 744, 800)
+    window.close()
+
+
+def test_auto_group_preview_and_return_to_pallets(app, tmp_path, monkeypatch):
+    window = MainWindow()
+    page = window.mixed_page
+    page.add()
+    page.add()
+    page.table.cellWidget(0, 9).setValue(17)
+    page.table.cellWidget(1, 9).setValue(3)
+    page.auto.setChecked(True)
+
+    def labels():
+        return [page.ranges.itemText(i) for i in range(page.ranges.count())]
+
+    assert labels() == ["Группа № 3", "Группа № 17"]
+    page.ranges.setCurrentIndex(1)
+    assert not page.pallets
+    page.calculate()
+    wait_for_calculation(window)
+    assert page.shown == 2 and page.ranges.currentText() == "Группа № 17"
+    assert page.ranges.currentData() == (2, 2)
+    path = tmp_path / "Группы.json"
+    window._save_to(path)
+    monkeypatch.setattr("main.QFileDialog.getOpenFileName", lambda *args: (str(path), ""))
+    window.open_project()
+    wait_for_calculation(window)
+    assert page.shown == 2 and page.ranges.currentText() == "Группа № 17"
+    assert page.table.item(1, 4).text() == "0"
+    page.ranges.setCurrentIndex(0)
+    wait_for_calculation(window)
+    assert page.shown == 1 and page.ranges.currentText() == "Группа № 3"
+    assert page.table.item(0, 4).text() == "0"
+    assert page.selector.isHidden()
+    page.auto.setChecked(False)
+    page.calculate()
+    wait_for_calculation(window)
+    assert labels() == ["Паллета 1", "Паллета 2"]
+    window.close()

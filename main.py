@@ -155,7 +155,7 @@ class MainWindow(QMainWindow):
             file_menu.addAction(action)
         from gui.batch import batch_dialog
         from gui.page_setup import configure
-        from gui.pdf_export import document_menu, export_dialog
+        from gui.pdf_export import document_menu, export_dialog, png_dialog
         from gui.preview import preview_dialog
         from reports.layout import Sheet
 
@@ -164,9 +164,7 @@ class MainWindow(QMainWindow):
         self.sheet_action = file_menu.addAction("Параметры листа…")
         self.sheet_action.triggered.connect(lambda: configure(self))
         self.preview_menu = document_menu(self, file_menu, "Просмотр и печать", preview_dialog)
-        self.png_menu = file_menu.addMenu("Экспорт PNG")
-        self.png_menu.addAction(self.truck_page.export)
-        self.png_menu.addAction(self.truck_page.export_card)
+        self.png_menu = document_menu(self, file_menu, "Экспорт PNG", png_dialog)
         self.pdf_menu = document_menu(self, file_menu, "Экспорт PDF", export_dialog)
         self.batch_action = file_menu.addAction("Пакетный экспорт…")
         self.batch_action.triggered.connect(lambda: batch_dialog(self))
@@ -834,6 +832,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Ошибка сохранения", str(exc))
             return
+        previous_title = self.project_title
         self.project_file = output.resolve()
         for row, saved in zip(self.project.order, saved_project.order):
             row.bundle.dxf_source = saved.bundle.dxf_source
@@ -841,16 +840,32 @@ class MainWindow(QMainWindow):
             self.dxf_path = saved_project.bundle.dxf_source
             self.project.bundle.dxf_source = self.dxf_path
         self._update_title()
+        if self.project_title != previous_title:
+            self.truck_page.preview_attempted = False
+            self.truck_page.show_report()
         self.statusBar().showMessage(f"Проект сохранён: {output}")
 
-    def _update_title(self):
+    @property
+    def export_project_name(self):
+        return self.project_file.stem if self.project_file else self.project.name
+
+    @property
+    def project_title(self):
         name = self.project.name.strip() or "Новый проект"
         if self.project_file is None:
-            title = f"{name} (не сохранён)"
-        else:
-            title = self.project_file.stem
-            if name != "Новый проект" and name != title:
-                title += f" ({name})"
+            return name
+        title = self.export_project_name
+        return title if name in ("Новый проект", title) else f"{title} ({name})"
+
+    @property
+    def report_project(self):
+        # Keep the saved project and individual order rows unchanged.
+        return replace(self.project, name=self.project_title)
+
+    def _update_title(self):
+        title = self.project_title
+        if self.project_file is None:
+            title += " (не сохранён)"
         tab = self.tabs.tabText(self.tabs.currentIndex())
         self.setWindowTitle(f"{title} — {tab} — Palletization Lab")
 

@@ -120,10 +120,10 @@ class Viewport(QFrame):
         dialog.setFileMode(QFileDialog.FileMode.AnyFile)
         dialog.setDefaultSuffix("png")
         window = self.window()
-        project = getattr(window, "project", None)
+        project_name = getattr(window, "export_project_name", "Заказ")
         mixed = getattr(window, "mixed_page", None)
         title = f"3D-вид сборной паллеты № {mixed.shown}" if mixed and mixed.view is self else "3D-вид паллеты"
-        dialog.selectFile(export_name(project.name if project else "Заказ", title) + ".png")
+        dialog.selectFile(export_name(project_name, title) + ".png")
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         filename = Path(dialog.selectedFiles()[0])

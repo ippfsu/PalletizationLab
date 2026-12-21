@@ -35,7 +35,7 @@ def order_data(window, boxes, scene):
     last = boxes != plan.template.boxes
     copies = plan.quantity // plan.template.boxes if plan.quantity and not last else 1
     geometry = page.dxf_geometry if project.bundle.mode != "rectangular" else None
-    data = single_pallet(project, window.card_variant, boxes=boxes,
+    data = single_pallet(window.report_project, window.card_variant, boxes=boxes,
                          number=plan.pallet_count if last else 1, geometry=geometry)
     if len(data.positions) != scene.bundle_count or len(data.levels) != scene.layers:
         raise ValueError("Состав карты расходится с 3D-видом. Пересчитайте паллету.")
@@ -69,7 +69,7 @@ def selected_mixed_data(page):
     if not page.pallets or scene is None or inputs(project, mixed=True) != page.input_key:
         raise ValueError("Исходные данные изменились. Пересчитайте сборный груз.")
     number = page.shown
-    data = next(mixed_pallets(project, page.pallets, selected=number))
+    data = next(mixed_pallets(page.window.report_project, page.pallets, selected=number))
     check_mixed(page, data, scene)
     return data
 
@@ -102,7 +102,7 @@ def mixed_document(page, data, picture, level=1, copies=1):
 
 
 def export_dialog(window):
-    default = export_name(window.project.name, "Карта укладки") + ".png"
+    default = export_name(window.export_project_name, "Карта укладки") + ".png"
     name, _ = QFileDialog.getSaveFileName(window, "Карта укладки", default,
                                           "Изображение PNG (*.png)")
     if not name:
@@ -123,7 +123,7 @@ def export_dialog(window):
 def save_layers(window, parent, progress):
     data, copies = selected_data(window)
     documents = layer_documents(data, copies=copies, warning=window.card_warning, sheet=window.sheet)
-    return _save_set(parent, data.project, f"Послойные схемы - паллета {data.number}",
+    return _save_set(parent, window.export_project_name, f"Послойные схемы - паллета {data.number}",
                      [(f"Схема {group.code}", doc) for group, doc in documents], progress)
 
 
@@ -172,7 +172,7 @@ def steps_dialog(page):
     def save(window, parent, progress):
         data = selected_mixed_data(page)
         docs = step_documents(data, window.project, sheet=window.sheet)
-        return _save_set(parent, data.project, f"Шаги укладки - паллета {data.number}", docs, progress)
+        return _save_set(parent, window.export_project_name, f"Шаги укладки - паллета {data.number}", docs, progress)
 
     _sets_dialog(page.window, "Папка для шагов укладки", save)
 
@@ -203,7 +203,7 @@ def mixed_dialog(page):
     try:
         doc = selected_mixed_card(page)
         if len(doc.pages) == 1:
-            default = export_name(window.project.name, title) + ".png"
+            default = export_name(window.export_project_name, title) + ".png"
             name, _ = QFileDialog.getSaveFileName(window, title, default, "Изображение PNG (*.png)")
             if not name:
                 return
@@ -221,7 +221,7 @@ def mixed_dialog(page):
             progress.setWindowModality(Qt.WindowModal)
             progress.setAutoReset(False)
             try:
-                path = _save_set(Path(parent), window.project.name, title, [(title, doc)], progress)
+                path = _save_set(Path(parent), window.export_project_name, title, [(title, doc)], progress)
             finally:
                 progress.close()
                 progress.deleteLater()

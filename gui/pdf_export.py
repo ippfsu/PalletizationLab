@@ -1,4 +1,4 @@
-"""PDF menu for the current pallet, mixed pallet and vehicle."""
+"""Document menus for the current pallet, mixed pallet and vehicle."""
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -53,18 +53,66 @@ def document_menu(window, file_menu, label, handler):
     for kind, title, button in entries:
         if kind in ("mixed", "truck"):
             menu.addSeparator()
-        action = menu.addAction(title+"…")
+        if handler is png_dialog and kind in ("truck", "truck_overview"):
+            # These existing actions also control the vehicle preview.
+            action = button
+            menu.addAction(action)
+        else:
+            action = menu.addAction(title+"…")
+            action.setEnabled(False)
+            action.triggered.connect(lambda checked=False, k=kind, t=title: handler(window, k, t))
         action.setData(kind)
-        action.setEnabled(False)
-        action.triggered.connect(lambda checked=False, k=kind, t=title: handler(window, k, t))
-        actions.append((action, button))
+        actions.append((action, button, title))
+
+    menu.setToolTipsVisible(True)
 
     def refresh():
-        for action, button in actions:
-            action.setEnabled(button.isEnabled())
+        for action, button, title in actions:
+            enabled = button.isEnabled()
+            if action is not button:
+                action.setEnabled(enabled)
+            reason = detail = ""
+            if not enabled:
+                if action.data() in ("single", "layers", "single_set"):
+                    reason = "Рассчитайте паллету"
+                elif action.data() in ("mixed", "steps", "mixed_set"):
+                    detail = mixed.blocked
+                    reason = "Выпуск заблокирован" if detail else "Рассчитайте сборный груз"
+                else:
+                    truck = window.truck_page
+                    if truck.result is not None and not truck.result.placements:
+                        reason = "В кузове нет паллет"
+                    elif truck.loaded_pallet is None:
+                        reason = "Сначала рассчитайте паллеты"
+                    else:
+                        reason = "Рассчитайте загрузку автомобиля"
+            action.setText(title + (" — " + reason if reason else "…"))
+            action.setToolTip(detail or reason or title)
 
     menu.aboutToShow.connect(refresh)
     return menu
+
+
+def png_dialog(window, kind, title):
+    from gui.pallet_export import _save_set, _sets_dialog
+
+    if kind == "single":
+        window.export_card()
+    elif kind == "layers":
+        window.export_layers()
+    elif kind == "mixed":
+        window.mixed_page.export_selected()
+    elif kind == "steps":
+        window.mixed_page.export_sequence()
+    elif kind in ("single_set", "mixed_set") and confirm_release(window, kind):
+        if kind == "mixed_set":
+            title += f" № {window.mixed_page.shown}"
+
+        def save(window, parent, progress):
+            sheets = [(doc.title.partition("/")[0].strip(), doc) for doc in documents(window, kind)]
+            return _save_set(parent, window.export_project_name, title, sheets, progress)
+
+        _sets_dialog(window, "Папка для комплекта PNG", save)
 
 
 def export_dialog(window, kind, title):
@@ -76,7 +124,7 @@ def export_dialog(window, kind, title):
     document = "Загрузка автомобиля" if kind == "truck" else title
     if kind in ("mixed", "mixed_set", "steps"):
         document += f" № {window.mixed_page.shown}"
-    dialog.selectFile(export_name(window.project.name, document) + ".pdf")
+    dialog.selectFile(export_name(window.export_project_name, document) + ".pdf")
     try:
         if not dialog.exec():
             return

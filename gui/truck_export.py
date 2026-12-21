@@ -18,7 +18,7 @@ def selected_truck(window):
     result = truck.result
     mixed = window.mixed_page if truck.mixed_source else None
     dimensions = truck.length.value(), truck.width.value(), truck.height.value()
-    return truck_data(window.project.name, dimensions, truck.gap.value(), result,
+    return truck_data(window.project_title, dimensions, truck.gap.value(), result,
                       pallet=truck.loaded_pallet, pallets=mixed.pallets if mixed else None,
                       loads=truck.order_loads, order=truck.box_order)
 
@@ -38,7 +38,7 @@ def card_dialog(window):
 
     def save(window, parent, progress):
         doc = production_card(window)
-        return _save_set(parent, window.project.name, "Загрузка автомобиля", [(doc.title, doc)], progress)
+        return _save_set(parent, window.export_project_name, "Загрузка автомобиля", [(doc.title, doc)], progress)
 
     _sets_dialog(window, "Папка для карты загрузки автомобиля", save)
 
@@ -94,7 +94,7 @@ def export_dialog(window):
     dialog = QFileDialog(window, "Экспорт загрузки автомобиля", "", "Изображение PNG (*.png)")
     dialog.setAcceptMode(QFileDialog.AcceptSave)
     dialog.setDefaultSuffix("png")
-    dialog.selectFile(export_name(window.project.name, "Загрузка автомобиля") + ".png")
+    dialog.selectFile(export_name(window.export_project_name, "Загрузка автомобиля") + ".png")
     if not dialog.exec():
         return
     path = Path(dialog.selectedFiles()[0])

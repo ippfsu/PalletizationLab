@@ -56,7 +56,7 @@ def groups(window, options):
             raise ValueError("Пересчитайте сборный груз.")
         # The selector groups only adjacent identical placements with equal box counts.
         ends = dict(page.ranges.itemData(i) for i in range(page.ranges.count()))
-        for data in mixed_pallets(project, page.pallets):
+        for data in mixed_pallets(window.report_project, page.pallets):
             start = data.number
             if start not in ends:
                 continue
@@ -135,7 +135,7 @@ def save_batch(window, parent, options, update):
                     save_report(doc.image(index, numbering=(number, total)),
                                 folder / (export_name(base, page) + ".png"))
 
-    base = order_name(window.project.name)
+    base = order_name(window.export_project_name)
     label = None
     with TemporaryDirectory(dir=parent) as tmp:
         folder = Path(tmp) / "reports"
@@ -160,7 +160,7 @@ def save_batch(window, parent, options, update):
             if options.overview:
                 label = "Схема загрузки автомобиля с 3D-видами"
                 doc = truck_overview(window, lambda i, n: check(f"{label} · {i+1} из {n}"),
-                                     project=options.caption(window.project.name).replace("\n", " · "),
+                                     project=options.caption(window.project_title).replace("\n", " · "),
                                      sheet=window.sheet)
                 if options.pdf:
                     write(label, [doc], vehicle=True, pdf_only=True)
@@ -191,7 +191,8 @@ def batch_dialog(window):
             source.addItem(title, mixed)
     if not source.count():
         dialog.deleteLater()
-        QMessageBox.information(window, "Пакетный экспорт", "Сначала рассчитайте паллеты.")
+        QMessageBox.information(window, "Пакетный экспорт",
+                                window.mixed_page.blocked or "Сначала рассчитайте паллеты.")
         return
     form.addRow("Расчёт", source)
     form.addRow(QLabel("Все рассчитанные паллеты. Одинаковые подряд объединяются.\n"
@@ -204,8 +205,10 @@ def batch_dialog(window):
     def refresh():
         overview.setChecked(False)
         truck.setChecked(False)
-        truck.setEnabled(truck_available(window, source.currentData()))
-        overview.setEnabled(truck.isEnabled())
+        available = truck_available(window, source.currentData())
+        for option in (truck, overview):
+            option.setEnabled(available)
+            option.setToolTip("" if available else "Рассчитайте загрузку автомобиля для выбранного расчёта.")
 
     source.currentIndexChanged.connect(refresh)
     refresh()

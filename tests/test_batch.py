@@ -99,6 +99,7 @@ def test_mixed_ranges_and_short_bundle(window, tmp_path):
 def test_batch_menu_defaults(window, monkeypatch, tmp_path):
     from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QFileDialog
 
+    window._save_to(tmp_path / "Заказ 123.json")
     window.calculate_pallet()
     wait_for_calculation(window)
 
@@ -116,6 +117,8 @@ def test_batch_menu_defaults(window, monkeypatch, tmp_path):
     monkeypatch.setattr("gui.batch.QMessageBox.warning", lambda *args: pytest.fail(str(args)))
     window.batch_action.trigger()
     assert len(list(tmp_path.glob("*/*.pdf"))) == len(list(tmp_path.glob("*/*.png"))) == 1
+    folder = tmp_path / "Заказ 123"
+    assert folder.is_dir() and all(p.name.startswith("Заказ 123 - ") for p in folder.iterdir())
 
 
 def test_reopen_compacted_order_and_export(window, tmp_path, monkeypatch):
@@ -156,12 +159,15 @@ def test_reopen_compacted_order_and_export(window, tmp_path, monkeypatch):
         totals = []
 
         def capture_totals(target, documents, progress):
+            assert all(doc.project.startswith("2913") for doc in documents)
             # Check the printed total independently of platform PDF text extraction.
             totals.append(int(documents[0].pages[-1].rows[-1].cells[-1]))
             return save_pdf(target, documents, progress)
 
         monkeypatch.setattr("gui.batch.save_pdf", capture_totals)
         folder = save_batch(other, tmp_path, options, lambda _: True)
+        assert folder.name == "2913"
+        assert all(p.name.startswith("2913 - ") for p in folder.iterdir())
         assert totals == [1271, 1642, 2913]
         files = list(folder.glob("*.pdf"))
         assert len(files) == 3
