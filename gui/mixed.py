@@ -74,6 +74,12 @@ class MixedPage(QWidget):
             button.clicked.connect(lambda checked=False, callback=fn: callback())
             bar.addWidget(button)
         self.auto = QCheckBox("Автоподбор по паллете на группу")
+        self.auto.setToolTip(
+            "Для каждой группы программа подбирает полные пачки,\n"
+            "чтобы максимально заполнить одну паллету.\n"
+            "Количество коробок в заказе при этом не учитывается.\n"
+            "Чтобы рассчитать точный заказ, снимите флажок."
+        )
         self.auto.toggled.connect(self.toggle)
         bar.addWidget(self.auto)
         self.selector = NoWheelSpinBox()
