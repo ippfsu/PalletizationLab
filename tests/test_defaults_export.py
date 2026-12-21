@@ -867,3 +867,20 @@ def test_title_tracks_project_file_and_active_tab(app, tmp_path, monkeypatch):
         assert "Смена Б" not in window.windowTitle()
     finally:
         window.close()
+
+
+def test_compact_vertical_order_is_selected_first(app):
+    window = MainWindow()
+    page = window.pallet_page
+    page.box_length.setValue(286)
+    page.box_width.setValue(253)
+    page.box_quantity.setValue(800)
+    page.max_overhang.setValue(100)
+    page.layer_mode.setCurrentIndex(page.layer_mode.findData("vertical"))
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    assert page.variant_selector.currentIndex() == 0
+    assert window.box_plan.pallet_count == 1
+    load = window.box_plan.last
+    assert (load.length_mm, load.width_mm, load.height_mm, load.boxes) == (1265, 858, 744, 800)
+    window.close()

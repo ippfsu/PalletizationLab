@@ -260,3 +260,32 @@ def test_one_rectangular_position_matches_single_preview():
         actual = sorted((p.x, p.y, p.z, *((287, 423) if p.rotated else (423, 287)),
                          row.bundle.height_for(p.short_boxes)) for p in pallet)
         assert actual == expected
+
+
+def test_vertical_compact_order_with_overhang():
+    from collections import Counter
+    from optimization.bonding import vertical
+    from reports.data import mixed_pallets
+    from reports.steps import installation
+
+    for count in (1, 2):
+        rows = [OrderItem(f"Пачка {i+1}", 40, BundleSettings("rectangular", 286, 253, 10, 20))
+                for i in range(count)]
+        for row in rows:
+            row.set_boxes(800)
+        project = Project(pallet=PalletSettings(1200, 800, 144, 1800, 100), order=rows)
+        project.optimization.layer_mode = "vertical"
+        project.optimization.minimum_support_percent = 100
+        pallets, rest = pack(project, control=SearchControl())
+        assert rest == [0] * count
+        pallet, = pallets
+        assert Counter(p.item for p in pallet) == {i: 40 for i in range(count)}
+        assert vertical(project, pallet)
+        data, = mixed_pallets(project, pallets)
+        assert installation(data, project).boxes == count * 800
+        if count == 1:
+            assert footprint_area(project, pallets, SearchControl()) == 1265 * 858
+            assert data.height_mm == 744
+        else:
+            assert all(0 <= p.x <= 1200 - (253 if p.rotated else 286)
+                       and 0 <= p.y <= 800 - (286 if p.rotated else 253) for p in pallet)

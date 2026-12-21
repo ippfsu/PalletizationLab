@@ -279,3 +279,15 @@ def test_equal_load_prefers_smallest_envelope(objective, alternate):
     assert first.bundles_per_layer == second.bundles_per_layer == 24
     assert first.footprint_area == 900000 < second.footprint_area
     assert first.name == "Вариант 1"
+
+
+@pytest.mark.parametrize("length,width", [(286, 253), (253, 286)])
+def test_vertical_prefers_compact_loaded_pallet_at_equal_capacity(length, width):
+    variants = run(bundle_length_mm=length, bundle_width_mm=width, max_overhang_mm=100,
+                   layer_mode="vertical", objective="max_boxes")
+    best = variants[0].display_metrics()
+    assert best.bundles_per_layer == 15 and best.total_bundles == 120
+    assert best.overhang_left_mm == best.overhang_right_mm == 32.5
+    assert best.overhang_front_mm == best.overhang_back_mm == 29
+    assert best.footprint_area == 1265 * 858
+    assert [v.footprint_area for v in variants] == sorted(v.footprint_area for v in variants)
