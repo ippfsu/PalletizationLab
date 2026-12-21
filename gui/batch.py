@@ -56,7 +56,7 @@ def groups(window, options):
             raise ValueError("Пересчитайте сборный груз.")
         # The selector groups only adjacent identical placements with equal box counts.
         ends = dict(page.ranges.itemData(i) for i in range(page.ranges.count()))
-        for data in mixed_pallets(project, page.pallets):
+        for data in mixed_pallets(window.report_project, page.pallets):
             start = data.number
             if start not in ends:
                 continue
@@ -160,7 +160,7 @@ def save_batch(window, parent, options, update):
             if options.overview:
                 label = "Схема загрузки автомобиля с 3D-видами"
                 doc = truck_overview(window, lambda i, n: check(f"{label} · {i+1} из {n}"),
-                                     project=options.caption(window.project.name).replace("\n", " · "),
+                                     project=options.caption(window.project_title).replace("\n", " · "),
                                      sheet=window.sheet)
                 if options.pdf:
                     write(label, [doc], vehicle=True, pdf_only=True)

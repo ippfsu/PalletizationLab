@@ -101,3 +101,57 @@ def test_saved_project_view_names(app, tmp_path, monkeypatch):
         view.save_png(False)
     assert names == ["Новая смена - 3D-вид паллеты.png", "Новая смена - 3D-вид сборной паллеты № 3.png"]
     window.close()
+
+
+def test_report_name_after_order_edit_and_save_as(app, tmp_path, monkeypatch):
+    from gui.batch import Options, groups
+    from gui.pallet_export import selected_data, selected_mixed_data
+    from gui.truck_export import selected_truck
+
+    window = MainWindow()
+    path = tmp_path / "Заказ 42.json"
+    window._save_to(path)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window.open_project()
+    wait_for_calculation(window)
+    window.pallet_page.box_quantity.setValue(800)
+    window.calculate_pallet()
+    wait_for_calculation(window)
+    window.pallet_page.add_to_mixed.click()
+    page = window.mixed_page
+    page.table.item(0, 0).setText("Упаковка")
+    page.table.cellWidget(0, 3).setValue(12)
+    page.calculate()
+    wait_for_calculation(window)
+    window.calculate_truck()
+    wait_for_calculation(window)
+
+    def check(name):
+        assert window.windowTitle().startswith(name + " — ")
+        assert window.export_project_name == name
+        single, _ = selected_data(window)
+        assert single.project == single.parts[0].name == name
+        assert selected_mixed_data(page).project == name
+        assert selected_truck(window).project == name
+        for mixed in (False, True):
+            data, _, _ = next(groups(window, Options(mixed)))
+            assert data.project == name
+        assert page.rows[0].name == "Упаковка"
+
+    check("Заказ 42")
+    window._save_to(tmp_path / "Заказ 43.json")
+    check("Заказ 43")
+    # Open a renamed copy without editing or recalculating it.
+    path = tmp_path / "Номер 44.json"
+    path.write_bytes((tmp_path / "Заказ 43.json").read_bytes())
+    window.close()
+    window = MainWindow()
+    window.open_project()
+    wait_for_calculation(window)
+    page = window.mixed_page
+    check("Номер 44")
+    window.project.name = "Смена Б"
+    window._save_to(tmp_path / "Копия.json")
+    assert selected_mixed_data(page).project == "Копия (Смена Б)"
+    assert window.project.name == "Смена Б" and window.export_project_name == "Копия"
+    window.close()

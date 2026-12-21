@@ -159,6 +159,7 @@ def test_reopen_compacted_order_and_export(window, tmp_path, monkeypatch):
         totals = []
 
         def capture_totals(target, documents, progress):
+            assert all(doc.project.startswith("2913") for doc in documents)
             # Check the printed total independently of platform PDF text extraction.
             totals.append(int(documents[0].pages[-1].rows[-1].cells[-1]))
             return save_pdf(target, documents, progress)

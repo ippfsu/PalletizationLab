@@ -832,6 +832,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Ошибка сохранения", str(exc))
             return
+        previous_title = self.project_title
         self.project_file = output.resolve()
         for row, saved in zip(self.project.order, saved_project.order):
             row.bundle.dxf_source = saved.bundle.dxf_source
@@ -839,20 +840,32 @@ class MainWindow(QMainWindow):
             self.dxf_path = saved_project.bundle.dxf_source
             self.project.bundle.dxf_source = self.dxf_path
         self._update_title()
+        if self.project_title != previous_title:
+            self.truck_page.preview_attempted = False
+            self.truck_page.show_report()
         self.statusBar().showMessage(f"Проект сохранён: {output}")
 
     @property
     def export_project_name(self):
         return self.project_file.stem if self.project_file else self.project.name
 
-    def _update_title(self):
+    @property
+    def project_title(self):
         name = self.project.name.strip() or "Новый проект"
         if self.project_file is None:
-            title = f"{name} (не сохранён)"
-        else:
-            title = self.project_file.stem
-            if name != "Новый проект" and name != title:
-                title += f" ({name})"
+            return name
+        title = self.export_project_name
+        return title if name in ("Новый проект", title) else f"{title} ({name})"
+
+    @property
+    def report_project(self):
+        # Keep the saved project and individual order rows unchanged.
+        return replace(self.project, name=self.project_title)
+
+    def _update_title(self):
+        title = self.project_title
+        if self.project_file is None:
+            title += " (не сохранён)"
         tab = self.tabs.tabText(self.tabs.currentIndex())
         self.setWindowTitle(f"{title} — {tab} — Palletization Lab")
 

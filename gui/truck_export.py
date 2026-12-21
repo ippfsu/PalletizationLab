@@ -18,7 +18,7 @@ def selected_truck(window):
     result = truck.result
     mixed = window.mixed_page if truck.mixed_source else None
     dimensions = truck.length.value(), truck.width.value(), truck.height.value()
-    return truck_data(window.project.name, dimensions, truck.gap.value(), result,
+    return truck_data(window.project_title, dimensions, truck.gap.value(), result,
                       pallet=truck.loaded_pallet, pallets=mixed.pallets if mixed else None,
                       loads=truck.order_loads, order=truck.box_order)
 

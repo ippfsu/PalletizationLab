@@ -35,7 +35,7 @@ def order_data(window, boxes, scene):
     last = boxes != plan.template.boxes
     copies = plan.quantity // plan.template.boxes if plan.quantity and not last else 1
     geometry = page.dxf_geometry if project.bundle.mode != "rectangular" else None
-    data = single_pallet(project, window.card_variant, boxes=boxes,
+    data = single_pallet(window.report_project, window.card_variant, boxes=boxes,
                          number=plan.pallet_count if last else 1, geometry=geometry)
     if len(data.positions) != scene.bundle_count or len(data.levels) != scene.layers:
         raise ValueError("Состав карты расходится с 3D-видом. Пересчитайте паллету.")
@@ -69,7 +69,7 @@ def selected_mixed_data(page):
     if not page.pallets or scene is None or inputs(project, mixed=True) != page.input_key:
         raise ValueError("Исходные данные изменились. Пересчитайте сборный груз.")
     number = page.shown
-    data = next(mixed_pallets(project, page.pallets, selected=number))
+    data = next(mixed_pallets(page.window.report_project, page.pallets, selected=number))
     check_mixed(page, data, scene)
     return data
 
